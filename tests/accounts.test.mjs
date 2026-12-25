@@ -68,11 +68,12 @@ function makeClient(url) {
   }
 }
 
-const makePaper = (id, kind) => ({
+const makePaper = (id, kind, extra = {}) => ({
   id,
   name: '测试试卷-' + id,
   subject: '数学',
   ...(kind ? { kind } : {}),
+  ...extra,
   updated: Date.now(),
   pages: [{ url: tinyJpg, width: 100, height: 100 }],
   questions: [
@@ -202,7 +203,7 @@ test('family account data sharing, strict cross-account & admin isolation, child
     assert.equal((await parentA.req('papers/paper-a', 'PUT', makePaper('paper-a'))).status, 200)
     assert.equal((await parentA.req('mistakes/m-a', 'PUT', makeMistake('paper-a'))).status, 200)
 
-    // 1. Child A (same family) shares read access + practice + generating worksheets
+    // 1. Child A (same family) shares read access + practice + generating worksheets + AI homework check
     const childAPapers = await childA.req('papers')
     assert.equal(childAPapers.status, 200)
     assert.deepEqual(childAPapers.data.papers.map((p) => p.id), ['paper-a'])
@@ -218,9 +219,18 @@ test('family account data sharing, strict cross-account & admin isolation, child
     )
     assert.equal((await childA.req('papers/prac-a', 'PUT', makePaper('prac-a', 'history'))).status, 200)
     assert.equal((await childA.req('papers/var-a', 'PUT', makePaper('var-a', 'variant'))).status, 200)
+    // Child can upload homework originals and save homework-checked exams
+    assert.equal((await childA.req('originals', 'POST', undefined, tinyJpgBytes)).status, 200)
+    assert.equal(
+      (await childA.req('papers/hw-a', 'PUT', makePaper('hw-a', undefined, { gradingMode: 'homework' }))).status,
+      200,
+    )
 
     // 2. Child A is strictly blocked (403) from parent-only mutations
-    assert.equal((await childA.req('originals', 'POST', undefined, tinyJpgBytes)).status, 403)
+    assert.equal(
+      (await childA.req('ai/scan', 'POST', { mode: 'graded', sourceId: 'paper-a', name: '卷', pageNo: 1, refresh: false, url: tinyJpg })).status,
+      403,
+    )
     assert.equal((await childA.req('mistakes/m-new', 'PUT', makeMistake('paper-a'))).status, 403)
     assert.equal((await childA.req('mistakes/m-a', 'PATCH', { prompt: '改题干' })).status, 403)
     assert.equal((await childA.req('mistakes/m-a', 'DELETE')).status, 403)
@@ -228,6 +238,10 @@ test('family account data sharing, strict cross-account & admin isolation, child
     assert.equal((await childA.req('papers/paper-a', 'DELETE')).status, 403)
     assert.equal((await childA.req('papers/new-orig', 'PUT', makePaper('new-orig'))).status, 403)
     assert.equal((await childA.req('papers/paper-a', 'PUT', makePaper('paper-a', 'history'))).status, 403)
+    assert.equal(
+      (await childA.req('papers/paper-a', 'PUT', makePaper('paper-a', undefined, { gradingMode: 'homework' }))).status,
+      403,
+    )
     assert.equal((await childA.req('family/members')).status, 403)
     assert.equal((await childA.req('auth/view-mode', 'POST', { mode: 'parent', password: 'child-a-password' })).status, 403)
 

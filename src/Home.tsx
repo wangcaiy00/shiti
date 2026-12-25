@@ -96,6 +96,15 @@ function cardState(c: Card, isChild = false) {
     }
   }
   if (isChild) {
+    if (c.doc.gradingMode === 'homework' || c.doc.scan?.mode === 'homework') {
+      const wrong = c.doc.questions.filter((q) => q.ai?.verdict === 'wrong').length
+      const right = c.doc.questions.filter((q) => q.ai?.verdict === 'right').length
+      return {
+        status: right + wrong > 0 ? `作业 · 对${right}错${wrong}` : '检查作业',
+        tone: wrong > 0 ? 'todo' : 'ready',
+        action: '查看批改',
+      }
+    }
     return {
       status: c.total ? `${c.total} 道错题` : '已批改',
       tone: 'ready',
@@ -259,8 +268,8 @@ const ARCHIVE_TABS: Array<[ArchiveCategory, string]> = [
   ['blank', '空白试卷'],
 ]
 const CHILD_ARCHIVE_TABS: Array<[ArchiveCategory, string]> = [
-  ['generated', '我的练习卷'],
-  ['original', '已批改原卷'],
+  ['original', '原始试卷'],
+  ['generated', '错题组卷'],
 ]
 
 export function Home({
@@ -287,7 +296,7 @@ export function Home({
   const [examples, showExamples] = useState(() => (!isChild && all && savedArchive ? savedArchive.examples : false))
   const [category, setCategory] = useState<ArchiveCategory>(() => {
     const picked = all && savedArchive ? savedArchive.category : initialCategory
-    return isChild && picked === 'blank' ? 'generated' : picked
+    return isChild && picked === 'blank' ? 'original' : picked
   })
   const [subject, setSubject] = useState(() => (all && savedArchive ? savedArchive.subject : '全部')),
     [search, setSearch] = useState(() => (all && savedArchive ? savedArchive.search : ''))
@@ -375,7 +384,7 @@ export function Home({
           c.name.toLowerCase().includes(search.toLowerCase().trim()),
       )
     : isChild
-      ? (childGenerated.length ? childGenerated : personal).slice(0, 4)
+      ? personal.slice(0, 4)
       : (personal.length ? personal : cards).slice(0, 4)
 
   const mergeableInTab =
@@ -467,7 +476,7 @@ export function Home({
                   {merging ? '退出合并' : '合并为一套'}
                 </button>
               )}
-              {(!isChild || category === 'generated') && (
+              {!isChild ? (
                 <button
                   className="primary small"
                   onClick={
@@ -481,7 +490,17 @@ export function Home({
                       ? '去错题本组卷'
                       : '上传试卷'}
                 </button>
-              )}
+              ) : category === 'generated' ? (
+                <button className="primary small" onClick={notebook}>
+                  <Sparkles />
+                  去错题本组卷
+                </button>
+              ) : homework ? (
+                <button className="primary small" onClick={homework}>
+                  <ClipboardCheck />
+                  AI 检查作业
+                </button>
+              ) : null}
             </div>
           </div>
 
@@ -546,53 +565,73 @@ export function Home({
       ) : isChild ? (
         <>
           <section className="child-home-hero">
-            <div>
+            <div className="child-hero-copy">
               <h1>你好，{session?.user?.displayName || session?.user?.username || '同学'}</h1>
               <p>
                 {session?.user?.accountName ? `${session.user.accountName} · ` : ''}
-                专注复习错题、看分步讲解、做变式小卷，每攻克一道题就进步一点。
+                自己检查作业、看错题解析、练变式小卷，每攻克一道题就进步一点。
               </p>
             </div>
-            <button className="primary" onClick={notebook}>
-              <BookOpen size={17} />
-              进入错题本复习
-            </button>
+            <div className="child-hero-actions">
+              {homework && (
+                <button className="primary" onClick={homework}>
+                  <ClipboardCheck size={17} />
+                  AI 检查作业
+                </button>
+              )}
+              <button className={homework ? 'secondary' : 'primary'} onClick={notebook}>
+                <BookOpen size={17} />
+                进入错题本复习
+              </button>
+            </div>
           </section>
           <section className="child-home-grid" aria-label="学习入口">
+            {homework && (
+              <button className="child-action-card is-purple" onClick={homework}>
+                <span className="child-action-icon">
+                  <ClipboardCheck size={21} />
+                </span>
+                <span className="child-action-copy">
+                  <b>AI 检查作业</b>
+                  <small>拍照上传未批改作业，AI 逐题判错并出解析</small>
+                </span>
+                <ChevronRight className="child-action-go" size={18} />
+              </button>
+            )}
             <button className="child-action-card" onClick={notebook}>
               <span className="child-action-icon">
-                <BookOpen size={22} />
+                <BookOpen size={21} />
               </span>
               <span className="child-action-copy">
                 <b>错题本与分步讲解</b>
-                <small>查看各科错题图片、AI 解析，挑选错题生成练习卷与变式小卷</small>
+                <small>按学科查看错题与讲解，挑题生成练习卷</small>
               </span>
-              <ChevronRight className="task-go" />
+              <ChevronRight className="child-action-go" size={18} />
             </button>
             <button className="child-action-card is-green" onClick={() => library('generated')}>
               <span className="child-action-icon">
-                <Sparkles size={22} />
+                <Sparkles size={21} />
               </span>
               <span className="child-action-copy">
                 <b>我的练习卷（{catCounts.generated}）</b>
-                <small>查看并打印错题组卷与变式卷，完成后记录练习答对 / 答错</small>
+                <small>查看打印错题卷与变式卷，打卡记录对错</small>
               </span>
-              <ChevronRight className="task-go" />
+              <ChevronRight className="child-action-go" size={18} />
             </button>
             <button className="child-action-card is-amber" onClick={() => library('original')}>
               <span className="child-action-icon">
-                <FileText size={22} />
+                <FileText size={21} />
               </span>
               <span className="child-action-copy">
-                <b>已批改原卷（{catCounts.original}）</b>
-                <small>只读查看原卷错题框、放大原题图片与批改讲解</small>
+                <b>原始试卷（{catCounts.original}）</b>
+                <small>查看全部原始试卷原图、批改标记与解析</small>
               </span>
-              <ChevronRight className="task-go" />
+              <ChevronRight className="child-action-go" size={18} />
             </button>
           </section>
           <div className="bar recent">
-            <h2>{childGenerated.length ? '最近练习卷' : '最近试卷'}</h2>
-            <button className="text" onClick={() => library(childGenerated.length ? 'generated' : 'original')}>
+            <h2>最近试卷与练习</h2>
+            <button className="text" onClick={() => library('original')}>
               查看全部 {more}
             </button>
           </div>

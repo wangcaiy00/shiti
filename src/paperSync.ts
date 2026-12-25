@@ -60,7 +60,7 @@ export function resetPaperSync() {
 }
 
 function canChildWrite(exam: Exam) {
-  return exam.kind === 'history' || exam.kind === 'variant'
+  return exam.kind === 'history' || exam.kind === 'variant' || exam.gradingMode === 'homework'
 }
 
 export function schedulePaperPush(exam: Exam, immediate = false, isChild = false) {

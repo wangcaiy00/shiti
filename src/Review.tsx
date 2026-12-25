@@ -19,6 +19,7 @@ import {
   FilePlus2,
   FileText,
   Info,
+  Maximize2,
   RotateCw,
   ScanLine,
   Sparkles,
@@ -333,6 +334,7 @@ export function Review({
   const [lesson, teach] = useState<Question>()
   const [analysis, setAnalysis] = useState<Question>()
   const [previewQ, setPreviewQ] = useState<{ q: Question; label: string }>()
+  const [previewPage, setPreviewPage] = useState(false)
   const pickInitialFocus = (list: Question[], p: number) => {
     const onPage = list.filter((q) => q.page === p)
     if (list.some((q) => q.ai)) {
@@ -397,6 +399,7 @@ export function Review({
   const view = useRef<HTMLDivElement>(null),
     prevPages = useRef(pages.length)
   const isHomework = exam.gradingMode === 'homework' || exam.scan?.mode === 'homework'
+  const isChildHomework = isChild && isHomework
   const total = count(exam)
   const failed = Object.entries(exam.scan?.failures || {})
   const assessed=qs.filter(q=>q.ai && !exam.scan?.failures[q.page] &&
@@ -568,7 +571,8 @@ export function Review({
         (a, b) => a.page - b.page,
       )
       const next = { ...exam, pages: pages.map((p, i) => (i === page ? result.page : p)), questions }
-      if (rescan && session?.ai?.vision && exam.scan) await retry(next, [page])
+      if (rescan && session?.ai?.vision && exam.scan)
+        await retry(next, [page], true, isHomework ? 'homework' : 'graded')
       else update(next)
       setFocus(pageQuestions[0]?.id || '')
       view.current?.scrollTo(0, 0)
@@ -586,9 +590,17 @@ export function Review({
           step={1}
           back={back}
           hideSteps={isChild}
-          title={isChild ? '查看原卷（只读）' : isHomework ? 'AI 批改作业' : '核对错题'}
+          title={
+            isChildHomework
+              ? 'AI 检查作业'
+              : isChild
+                ? '查看原卷（只读）'
+                : isHomework
+                  ? 'AI 批改作业'
+                  : '核对错题'
+          }
         />
-        {!isChild && (
+        {(!isChild || (isChildHomework && session?.ai?.vision)) && (
           <div className="review-head-actions">
             {session?.ai?.vision && (
               <button
@@ -601,15 +613,17 @@ export function Review({
                 <span>{isHomework ? '重新批改本页' : 'AI 批改本页'}</span>
               </button>
             )}
-            <button
-              className="secondary small"
-              aria-label="还原空白卷"
-              title="还原空白卷"
-              onClick={blank}
-            >
-              <FileScan />
-              <span>还原空白卷</span>
-            </button>
+            {!isChild && (
+              <button
+                className="secondary small"
+                aria-label="还原空白卷"
+                title="还原空白卷"
+                onClick={blank}
+              >
+                <FileScan />
+                <span>还原空白卷</span>
+              </button>
+            )}
           </div>
         )}
       </div>
@@ -656,7 +670,7 @@ export function Review({
                 <ChevronRight />
               </button>
             </div>
-            {!isChild && (
+            {(!isChild || isChildHomework) && (
               <div className="tool-group" role="group" aria-label="页面">
                 <button className="tool" title="追加试卷页" disabled={pages.length >= 20} onClick={append}>
                   <FilePlus2 />
@@ -666,7 +680,7 @@ export function Review({
                   <RotateCw />
                   <span>旋转</span>
                 </button>
-                {pages.length > 1 && (
+                {!isChild && pages.length > 1 && (
                   <button
                     className="tool danger-hover danger-sep"
                     title="移除本页"
@@ -699,7 +713,7 @@ export function Review({
                 <ZoomIn />
               </button>
             </div>
-            {!isChild && (
+            {!isChild ? (
               <button
                 className={'small frame-toggle ' + (manual ? 'primary' : 'secondary')}
                 title={manual ? '退出框选（Esc）' : '在原卷上拖出矩形，补充漏掉的错题'}
@@ -707,6 +721,16 @@ export function Review({
               >
                 {manual ? <X /> : <SquareDashedMousePointer />}
                 {manual ? '取消框选' : '手动框选'}
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="secondary small frame-toggle"
+                title="全屏放大查看当前原卷"
+                onClick={() => setPreviewPage(true)}
+              >
+                <Maximize2 />
+                全屏原图
               </button>
             )}
           </div>
@@ -855,7 +879,7 @@ export function Review({
                       (complete && !pendingCount && accuracy !== null ? `（正确率 ${accuracy}%）` : '')
                     : `${complete?'整页识别':'已识别 '+completed+'/'+pages.length+' 页'} · 已入库 ${assessed.filter(q=>q.ai?.saved).length} 题 · 待复核 ${pendingCount} 题`}
                 </b>
-                {!isChild && session?.ai?.vision && (
+                {(!isChild || isChildHomework) && session?.ai?.vision && (
                   <button
                     className="text"
                     onClick={() => retry(exam, [page], true, isHomework ? 'homework' : 'graded')}
@@ -903,7 +927,7 @@ export function Review({
                 </div>
               )}
               {exam.scan.reused > 0 && <div>已复用 {exam.scan.reused} 页，保留历史记录</div>}
-              {!isChild && failed.length > 0 && (
+              {(!isChild || isChildHomework) && failed.length > 0 && (
                 <div className="scan-error">
                   {failed.map(([k,msg])=><div key={k}>第 {+k+1} 页未完成。{msg}{' '}
                   <button className="text" onClick={()=>retry(exam,[+k],true,isHomework?'homework':'graded')}>{failed.length===1?'重试失败页':'重试第 '+(+k+1)+' 页'}</button></div>)}
@@ -1154,7 +1178,9 @@ export function Review({
               <>
                 <div className="cta-summary">
                   <span>
-                    共 <b>{qs.length}</b> 题 · {exam.subject} · 只读查看
+                    {isChildHomework
+                      ? `AI 检查结果 · 对 ${rightCount} · 错 ${wrongCount}（已同步给家长）`
+                      : `共 ${qs.length} 题 · ${exam.subject} · 只读查看`}
                   </span>
                 </div>
                 <div className="actions">
@@ -1231,6 +1257,13 @@ export function Review({
           </div>
         </aside>
       </div>
+      {previewPage && (
+        <ImageLightbox
+          src={pages[page].url}
+          title={`${exam.name} · 第 ${page + 1} / ${pages.length} 页`}
+          close={() => setPreviewPage(false)}
+        />
+      )}
       {previewQ && (
         <ImageLightbox
           crop={{ page: pages[previewQ.q.page], q: previewQ.q }}

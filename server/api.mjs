@@ -194,7 +194,6 @@ export async function api(request, context) {
     }
 
     if (service && path === '/api/originals' && method === 'POST') {
-      requireParent()
       return json(await service.files.store(request))
     }
     if (service && method === 'POST' && (path === '/api/ai/blank' || path === '/api/ai/lesson')) {
@@ -213,12 +212,18 @@ export async function api(request, context) {
       return json(await service.proofread(await payload(request, paperLimit)))
     }
     if (service && path === '/api/ai/group' && method === 'POST') {
-      requireParent()
       return json(await service.group(await payload(request, paperLimit)))
     }
     if (service && path === '/api/ai/scan' && method === 'POST') {
-      requireParent()
-      return json(await service.scan(await payload(request, paperLimit)))
+      const body = await payload(request, paperLimit)
+      if (isChild) {
+        check(
+          body.mode === 'homework',
+          403,
+          '孩子学习模式下仅支持 AI 检查作业，上传已批改试卷请由家长操作。',
+        )
+      }
+      return json(await service.scan(body))
     }
     if (service && path === '/api/practice' && method === 'POST')
       return json(service.practice(await payload(request)))
@@ -281,10 +286,12 @@ export async function api(request, context) {
         const paper = await payload(request, paperLimit)
         validatePaper(paper, id)
         if (isChild) {
+          const isChildWritable = (p) =>
+            p && (p.kind === 'history' || p.kind === 'variant' || p.gradingMode === 'homework')
           check(
-            paper.kind === 'history' || paper.kind === 'variant',
+            isChildWritable(paper),
             403,
-            '孩子学习模式只能保存练习卷或变式小卷，不能修改原卷或空白卷。',
+            '孩子学习模式只能保存练习卷、变式小卷或 AI 检查作业，不能修改原卷或空白卷。',
           )
           const existingRaw = await store.get(id)
           if (existingRaw) {
@@ -293,7 +300,7 @@ export async function api(request, context) {
               existing = JSON.parse(existingRaw)
             } catch {}
             check(
-              existing && (existing.kind === 'history' || existing.kind === 'variant'),
+              isChildWritable(existing),
               403,
               '孩子学习模式不能覆盖原有试卷。',
             )

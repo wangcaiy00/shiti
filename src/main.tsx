@@ -245,7 +245,13 @@ function App() {
   })
 
   function update(exam: Exam) {
-    if (isChild && exam.kind !== 'history' && exam.kind !== 'variant') return
+    if (
+      isChild &&
+      exam.kind !== 'history' &&
+      exam.kind !== 'variant' &&
+      exam.gradingMode !== 'homework'
+    )
+      return
     const e = { ...exam, created: exam.created || exam.updated || Date.now(), updated: Date.now() }
     examsRef.current = [e, ...examsRef.current.filter((x) => x.id !== e.id)]
     setExams((list) => [e, ...list.filter((x) => x.id !== e.id)])
@@ -254,7 +260,7 @@ function App() {
   }
 
   function upload(add = false, hand = false, blank = false, homework = false) {
-    if (isChild) return
+    if (isChild && !homework) return
     homeworkUpload.current = homework
     blankUpload.current = blank
     handwriting.current = hand
@@ -283,7 +289,9 @@ function App() {
 
         const existingTarget =
           g.action === 'append'
-            ? examsRef.current.find((e) => e.id === g.targetExamId)
+            ? examsRef.current.find(
+                (e) => e.id === g.targetExamId && (!isChild || e.gradingMode === 'homework'),
+              )
             : undefined
 
         if (existingTarget && existingTarget.pages.length + pickedPages.length <= 20) {
@@ -400,7 +408,7 @@ function App() {
     blank = false,
     homework = false,
   ) {
-    if (busy || isChild) return
+    if (busy || (isChild && !homework)) return
     const base = add ? active : undefined
     if (!base) origin.current = tab
     const isBlank = blank || base?.kind === 'blank'
@@ -469,6 +477,8 @@ function App() {
             pages.map((_, i) => i + base.pages.length),
             update,
             setBusy,
+            false,
+            homework || base.gradingMode === 'homework' ? 'homework' : undefined,
           )
           return
         }
@@ -506,7 +516,7 @@ function App() {
             fileNames,
             pdfGroups,
             fallbackSubject,
-            examsRef.current,
+            isChild ? examsRef.current.filter((x) => x.gradingMode === 'homework') : examsRef.current,
             isBlank ? 'blank' : 'original',
             setBusy,
           )
@@ -862,7 +872,7 @@ function App() {
             back={() => go(origin.current || 'home', origin.current === 'book' || origin.current === 'papers')}
             update={update}
             fail={fail}
-            append={() => upload(true)}
+            append={() => upload(true, false, false, isChild || active.gradingMode === 'homework')}
             autoRead={autoRead.current === active.id}
             generate={async (record, only) => {
               autoRead.current = ''
@@ -1053,7 +1063,7 @@ function App() {
             key={view + (isChild ? '-child' : '')}
             all={view === 'papers'}
             isChild={isChild}
-            initialCategory={isChild ? 'generated' : archiveCat}
+            initialCategory={isChild && archiveCat === 'blank' ? 'original' : archiveCat}
             savedArchive={view === 'papers' ? archiveState.current : undefined}
             onArchiveChange={
               view === 'papers'
@@ -1094,7 +1104,7 @@ function App() {
       {pendingBatch && (
         <GroupModal
           batch={pendingBatch}
-          exams={exams}
+          exams={isChild ? exams.filter((x) => x.gradingMode === 'homework') : exams}
           close={() => setPendingBatch(undefined)}
           confirm={(groups) => {
             const batch = pendingBatch

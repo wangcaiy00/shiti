@@ -453,13 +453,17 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  gap: 14px 18px;
   flex-wrap: wrap;
   padding: 20px 22px;
   border-radius: 18px;
   background: linear-gradient(135deg, #eef9f3 0%, #eef5ff 100%);
   border: 1px solid #cfe7dd;
-  margin-bottom: 18px;
+  margin-bottom: 16px;
+}
+.child-hero-copy {
+  flex: 1 1 240px;
+  min-width: 0;
 }
 .child-home-hero h1 {
   font-size: 24px;
@@ -469,20 +473,36 @@
   margin: 0;
   color: #465d7a;
   font-size: 14px;
+  line-height: 1.55;
+}
+.child-hero-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
 }
 .child-home-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 14px;
-  margin-bottom: 22px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 20px;
+}
+.child-home-grid > * {
+  min-width: 0;
 }
 .child-action-card {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  white-space: normal;
   display: flex;
   align-items: center;
+  justify-content: flex-start;
   gap: 12px;
   text-align: left;
-  padding: 16px;
-  border-radius: 16px;
+  padding: 15px 14px;
+  border-radius: 15px;
   border: 1px solid #dce6f5;
   background: #fff;
   box-shadow: 0 4px 14px rgba(28, 63, 128, 0.05);
@@ -493,14 +513,18 @@
   border-color: #9ec0ff;
 }
 .child-action-icon {
-  width: 44px;
-  height: 44px;
-  border-radius: 13px;
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
   display: grid;
   place-items: center;
   flex-shrink: 0;
   background: #edf4ff;
   color: var(--blue);
+}
+.child-action-card.is-purple .child-action-icon {
+  background: #f1ecff;
+  color: #5b37c9;
 }
 .child-action-card.is-green .child-action-icon {
   background: #e7f8ef;
@@ -517,13 +541,22 @@
   flex: 1;
 }
 .child-action-copy b {
-  font-size: 15.5px;
+  font-size: 15px;
+  line-height: 1.35;
   color: var(--ink);
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .child-action-copy small {
   font-size: 12.5px;
   color: #5b708c;
-  line-height: 1.4;
+  line-height: 1.45;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.child-action-go {
+  flex-shrink: 0;
+  color: #94a3b8;
 }
 
 .practice-answer-fold {
@@ -605,10 +638,38 @@
     gap: 10px;
   }
   .child-home-hero {
-    padding: 16px;
+    padding: 15px 14px;
+    border-radius: 15px;
+    margin-bottom: 12px;
   }
   .child-home-hero h1 {
     font-size: 20px;
+  }
+  .child-hero-actions {
+    width: 100%;
+    gap: 8px;
+  }
+  .child-hero-actions button {
+    flex: 1 1 135px;
+    min-height: 42px;
+    padding: 0 12px;
+    font-size: 14px;
+  }
+  .child-action-card {
+    padding: 13px 12px;
+    gap: 10px;
+    border-radius: 13px;
+  }
+  .child-action-icon {
+    width: 38px;
+    height: 38px;
+    border-radius: 10px;
+  }
+  .child-action-copy b {
+    font-size: 14.5px;
+  }
+  .child-action-copy small {
+    font-size: 12px;
   }
   .header-role-pill {
     height: 30px;

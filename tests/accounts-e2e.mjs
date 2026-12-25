@@ -1,15 +1,77 @@
 import { chromium } from 'playwright-core'
+import { createServer } from 'node:http'
 import { once } from 'node:events'
+import { mkdir } from 'node:fs/promises'
 import assert from 'node:assert/strict'
+import sharp from 'sharp'
 import { config } from '../server/config.mjs'
 import { createApp } from '../server/index.mjs'
+
+const mockItems = [
+  {
+    prompt: '2.5 + 3.2 =',
+    student: '5.7',
+    answer: '5.7',
+    explanation: '小数点对齐相加得 5.7',
+    reason: '',
+    topic: '小数加法',
+    mark: 'tick',
+    sourceNumber: '1',
+    diagram: false,
+    confidence: 0.98,
+    box: [60, 180, 900, 300],
+  },
+  {
+    prompt: '6.4 - 2.8 =',
+    student: '4.6',
+    answer: '3.6',
+    explanation: '十分位借一得 3.6',
+    reason: '退位减法漏减 1',
+    topic: '小数减法',
+    mark: 'cross',
+    sourceNumber: '2',
+    diagram: false,
+    confidence: 0.98,
+    box: [60, 420, 900, 540],
+  },
+]
+
+const mock = createServer(async (req, res) => {
+  let body = ''
+  for await (const c of req) body += c
+  const { messages } = JSON.parse(body)
+  const guide = messages?.[0]?.content || ''
+  let out
+  if (guide.includes('分套') || guide.includes('groups') || guide.includes('pageNo')) {
+    out = { subject: '数学', title: '口算作业', pageNo: 1 }
+  } else if (guide.includes('checks')) {
+    out = { checks: mockItems.map(() => true), matches: mockItems.map(() => null) }
+  } else if (guide.includes('items')) {
+    out = { subject: '数学', items: mockItems }
+  } else {
+    const input = messages?.[1]?.content?.[0]?.text || ''
+    const q = mockItems.find((item) => input.includes(item.prompt.trim())) || mockItems[1]
+    out = { ...q, studentCorrect: q.mark === 'tick' }
+  }
+  res.writeHead(200, { 'Content-Type': 'application/json' })
+  res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(out) } }] }))
+})
+mock.listen(0, '127.0.0.1')
+await once(mock, 'listening')
 
 const app = createApp({
   ...config({}),
   database: ':memory:',
   allowRegistration: 'first',
   secureCookie: false,
-  deepseek: { apiKey: '', model: 'test-model', endpoint: 'http://127.0.0.1:1', timeoutMs: 3000, maxTokens: 400 },
+  deepseek: {
+    apiKey: 'mock-key',
+    model: 'mock-vision',
+    endpoint: 'http://127.0.0.1:' + mock.address().port,
+    timeoutMs: 5000,
+    maxTokens: 1024,
+    vision: true,
+  },
 })
 app.listen(0, '127.0.0.1')
 await once(app, 'listening')
@@ -28,8 +90,22 @@ try {
   page.setDefaultTimeout(10000)
 
   const checkNoOverflow = async (label) => {
-    const diff = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
-    assert(diff <= 1, `${label} horizontal overflow: ${diff}px`)
+    const info = await page.evaluate(() => {
+      const docDiff = document.documentElement.scrollWidth - window.innerWidth
+      const badCards = [...document.querySelectorAll('.child-action-card, .child-home-hero, .exam-card')]
+        .map((el) => {
+          const r = el.getBoundingClientRect()
+          return {
+            cls: el.className,
+            rightOver: Math.round(r.right - window.innerWidth),
+            innerOver: Math.round(el.scrollWidth - el.clientWidth),
+          }
+        })
+        .filter((x) => x.rightOver > 1 || x.innerOver > 1)
+      return { docDiff, badCards }
+    })
+    assert(info.docDiff <= 1, `${label} horizontal overflow: ${info.docDiff}px`)
+    assert.deepEqual(info.badCards, [], `${label} clipped cards: ${JSON.stringify(info.badCards)}`)
   }
   const login = async (username, password, expectSelector = '.dropzone, .child-home-hero') => {
     await page.locator('form input[name=username]').waitFor()
@@ -78,11 +154,23 @@ try {
 
   await logout()
 
-  // 3. Parent A logs in, opens sample, saves mistake to Family A bank, tests Family tab & Child View Mode
+  // 3. Parent A logs in, uploads a real original exam (so 原始试卷 has 1 exam) & opens sample to save mistakes
+  await mkdir('scratch', { recursive: true })
+  const origImg = 'scratch/parent-orig-test.jpg'
+  await sharp(
+    Buffer.from(
+      '<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="1000"><rect width="100%" height="100%" fill="white"/><text x="60" y="250" font-size="54">1. 2.5 + 3.2 = 5.7</text><text x="60" y="490" font-size="54">2. 6.4 - 2.8 = 4.6</text></svg>',
+    ),
+  )
+    .jpeg()
+    .toFile(origImg)
+
   await login('parent_a', 'parent-a-1234', '.dropzone')
   assert.equal(await page.getByRole('button', { name: '账户管理' }).count(), 0)
-  await page.getByText('体验示例', { exact: true }).first().click()
-  await page.locator('.review .question').first().waitFor()
+  const parentChoose = page.waitForEvent('filechooser')
+  await page.getByRole('button', { name: '上传试卷' }).first().click()
+  await (await parentChoose).setFiles([origImg])
+  await page.locator('.review .question').first().waitFor({ timeout: 20000 })
   await page.locator('.review .cta .primary').first().click()
   await page.locator('.history .note').first().waitFor()
 
@@ -121,24 +209,61 @@ try {
   await page.locator('.dropzone').waitFor()
   await logout()
 
-  // 4. Independent Child A logs in: sees Family A's mistake & read-only original exam, generates worksheet & practices
+  // 4. Independent Child A logs in: checks mobile card layout (no right clipping!),
+  //    opens 原始试卷 from Home, runs AI 检查作业, and checks mobile views
   await login('child_a', 'child-a-1234', '.child-home-hero')
-  await page.getByRole('button', { name: '进入错题本复习' }).click()
-  await page.locator('.history .note').first().waitFor()
-  // Open read-only original review
-  await page.getByText('看原卷').first().click()
+  await mkdir('scratch', { recursive: true })
+  await page.setViewportSize({ width: 375, height: 812 })
+  await page.waitForTimeout(200)
+  await checkNoOverflow('child-home-375')
+  await page.screenshot({ path: 'scratch/child-home-mobile.png' })
+
+  // Tapping 原始试卷 card on Child Home MUST open 试卷归档 on the 原始试卷 tab (not 错题组卷!)
+  await page.locator('.child-action-card').filter({ hasText: '原始试卷' }).click()
+  await page.getByRole('tab', { name: /原始试卷/, selected: true }).waitFor()
+  await page.locator('.exam-card').first().waitFor()
+  await checkNoOverflow('child-archive-original-375')
+  await page.screenshot({ path: 'scratch/child-archive-mobile.png' })
+  // Open original exam in read-only Review + test 全屏原图 lightbox
+  await page.locator('.exam-card .open-card').first().click()
   await page.getByText('查看原卷（只读）').waitFor()
   assert.equal(await page.getByText('手动框选').count(), 0)
   assert.equal(await page.getByText('存入错题本').count(), 0)
-  // Mobile viewport check (iPhone 17: 402x874)
-  await page.setViewportSize({ width: 402, height: 874 })
   await checkNoOverflow('child-review-mobile')
+  await page.screenshot({ path: 'scratch/child-review-mobile.png' })
+  await page.getByRole('button', { name: '全屏原图' }).click()
+  await page.locator('dialog.lightbox-dialog[open]').waitFor()
+  await page.keyboard.press('Escape')
   await page.locator('.review-head .back').click()
-  await page.locator('.history .note').first().waitFor()
-  await checkNoOverflow('child-history-mobile')
+  await page.getByRole('tab', { name: /原始试卷/ }).waitFor()
+
+  // Child AI 检查作业 flow (upload homework photo -> AI grades -> shows 对/错 & syncs)
+  await page.setViewportSize({ width: 1280, height: 820 })
   await page.locator('header nav a').filter({ hasText: '工作台' }).click()
   await page.locator('.child-home-hero').waitFor()
-  await checkNoOverflow('child-home-mobile')
+  const hwImg = 'scratch/child-hw-test.jpg'
+  await sharp(
+    Buffer.from(
+      '<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="1000"><rect width="100%" height="100%" fill="white"/><text x="60" y="250" font-size="54">1. 2.5 + 3.2 = 5.7</text><text x="60" y="490" font-size="54">2. 6.4 - 2.8 = 4.6</text></svg>',
+    ),
+  )
+    .jpeg()
+    .toFile(hwImg)
+  const choose = page.waitForEvent('filechooser')
+  await page.locator('.child-home-hero').getByRole('button', { name: 'AI 检查作业' }).click()
+  await (await choose).setFiles([hwImg])
+  await page.getByText('AI 检查作业').first().waitFor()
+  await page.locator('.scan-state').waitFor({ timeout: 20000 })
+  const hwState = await page.locator('.scan-state').innerText()
+  assert.match(hwState, /对\s*1.*错\s*1/)
+  assert.equal(await page.getByText('存入错题本').count(), 0)
+
+  // Mobile History check
+  await page.setViewportSize({ width: 402, height: 874 })
+  await page.locator('.review-head .back').click()
+  await page.locator('header nav a').filter({ hasText: '错题本' }).click()
+  await page.locator('.history .note').first().waitFor()
+  await checkNoOverflow('child-history-mobile')
   await page.setViewportSize({ width: 1280, height: 820 })
   await logout()
 
@@ -164,4 +289,5 @@ try {
 } finally {
   await browser.close()
   app.close()
+  mock.close()
 }

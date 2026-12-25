@@ -49,7 +49,7 @@ export async function structured(config, instruction, data, validate, image) {
 // Both modes use the same layout contract. An item is always an answerable unit
 // (or a clearly labelled fragment pending the neighbouring page).
 const structure = `先分清共用材料与答题区，再逐小题作答。JSON 顶层另加 materials 数组，没有则为空。每份材料格式 {"number":"四","kind":"table|figure|text","box":[左,上,右,下],"text":"共用题干和完整数据或图示条件","continues":false}。box 覆盖共用说明、原大题号和数据表/插图/短文，不含小题和学生答案。无独立作答要求的材料、例题、大题标题、评分栏绝不是 items，不能判未答或判错。需学生填写的表、作图区域属于对应小题。
-每个独立编号或可单独作答的小问（包括 (1)(2)、①②、1. 2.）各输出一个 item，绝不把多个小问合并。共用材料的小题另加 parentNumber（印刷母题号，如 "四"），sourceNumber 只写本小题号如 "1"。结合材料分别求解；prompt 仅写小问本身，box 包住该小题号、要求和全部作答区，不要重复包含材料或相邻小问。可另给 answerBox 表示作答区域。普通独立题保留原题号，不加 parentNumber，不把普通分类标题当成材料。
+每个独立编号或可单独作答的小问（包括 (1)(2)、①②、1. 2.）各输出一个 item，绝不把多个小问合并。共用材料的所有小题（包括第1、第2、第3小问，无论左右并排还是上下排列）都必须填写相同的 parentNumber（印刷母题号，如 "四" 或 "4"），sourceNumber 只写本小题号如 "1"、"2"、"3"，绝不可只把共用题干写进第1小问而漏掉后续小问。结合材料分别求解；prompt 仅写小问本身，box 包住该小题号、要求和全部作答区，不要重复包含材料或相邻小问。可另给 answerBox 表示作答区域。普通独立题保留原题号，不加 parentNumber，不把普通分类标题当成材料。
 注意跨页：页尾题干截断或注明下页作答，item 另加 flow:"next"；页首承接上一页的题干、续答或只有手写算式也要单列 item，flow:"previous"，保留可见题号，缺失时不猜，纯作答片段 prompt 写“接上页作答”。只抄可见部分，缺条件时 studentCorrect 为 null。材料还有下一页子题则 continues:true；下页引用上页材料的小问保留 parentNumber 并标 flow:"previous"。不要仅凭靠近边缘或空白判为续题。坐标均采用同一 0-1000 刻度。`
 
 export const instructions = `逐题阅读整张试卷，包括正确、错误、未批改的题。若图片四周带有 0-1000 蓝色横向与纵向坐标刻度，请严格同时对照 X 与 Y 刻度确定每道题真实的 box 坐标 [左,上,右,下]，尤其是多列并排的口算/脱式/竖式题，每小题的 box 必须紧贴该小题所在的单列范围，绝不可横向跨列或把左侧大题标题包进去。

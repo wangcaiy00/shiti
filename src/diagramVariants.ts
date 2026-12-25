@@ -616,6 +616,56 @@ function make(kind: FigureKind, input = ''): Exercise {
     )
   }
   if (kind === 'route') {
+    if (/里程表|里程|沿线|各[大]?站|火车|车站|A市|D市|E市/.test(input)) {
+      const f = new Figure(300)
+      const ab = range(115, 245)
+      const ac = ab + range(135, 265)
+      const ad = ac + range(135, 265)
+      const ae = ad + range(135, 265)
+      const nodes: Array<[string, number, number]> = [
+        ['A市', 58, 226],
+        ['B市', 158, 162],
+        ['C市', 274, 88],
+        ['D市', 402, 74],
+        ['E市', 524, 62],
+      ]
+      f.line(nodes.flatMap(([, x, y]) => [x, y]))
+      for (const [name, x, y] of nodes) {
+        f.add('circle', x - 14, y - 14, 28, 28)
+        f.label(name, x - 44, y + 18, 88, 26)
+      }
+      // Mileage table on right side (x: 590..970, 5 rows x 2 cols)
+      const tx = 590,
+        ty = 26,
+        tw = 380,
+        mid = 795,
+        rh = 48
+      for (let r = 0; r <= 5; r++) f.line([tx, ty + r * rh, tx + tw, ty + r * rh])
+      f.line([tx, ty, tx, ty + 5 * rh])
+      f.line([mid, ty, mid, ty + 5 * rh])
+      f.line([tx + tw, ty, tx + tw, ty + 5 * rh])
+      const tableRows: Array<[string, string]> = [
+        ['区间', '里程/千米'],
+        ['A市—B市', String(ab)],
+        ['A市—C市', String(ac)],
+        ['A市—D市', String(ad)],
+        ['A市—E市', String(ae)],
+      ]
+      tableRows.forEach(([col1, col2], idx) => {
+        const ly = ty + idx * rh + 10
+        f.label(col1, tx + 6, ly, mid - tx - 12, 28)
+        f.label(col2, mid + 6, ly, tx + tw - mid - 12, 28)
+      })
+      const q2 = pick([
+        { from: 'B市', to: 'E市', d1: ab, d2: ae },
+        { from: 'C市', to: 'E市', d1: ac, d2: ae },
+        { from: 'B市', to: 'D市', d1: ab, d2: ad },
+      ])
+      return f.finish(
+        `下面是“A市—E市”沿线各大站的火车里程表。\nA市—B市${ab}千米，A市—C市${ac}千米，A市—D市${ad}千米，A市—E市${ae}千米。\n(1) B市到C市有多少千米？\n(2) ${q2.from}到${q2.to}有多少千米？`,
+        `(1) ${ac}－${ab}＝${ac - ab}（千米）；(2) ${q2.d2}－${q2.d1}＝${q2.d2 - q2.d1}（千米）。`,
+      )
+    }
     const f = new Figure(230),
       a = range(2, 8),
       b = range(2, 8)
@@ -714,7 +764,7 @@ export function diagramVariation(
   const s = topic + ' ' + prompt
   const visual =
     flag ||
-    /看图|如图|下面的图|点子图|方格纸|图中|左图|右图|钟面|统计图|在图上|展开图|图形排列|数轴|计数器|量角器|刻度尺/.test(
+    /看图|如图|下面的图|点子图|方格纸|图中|左图|右图|钟面|统计图|在图上|展开图|图形排列|数轴|计数器|量角器|刻度尺|里程表|沿线/.test(
       s,
     )
   if (!visual) return null
@@ -754,7 +804,7 @@ export function diagramVariation(
     [/条形统计图/, 'bar'],
     [/正字|画.√.|画.正./, 'tally'],
     [/统计|调查|数据整理/, 'table'],
-    [/路线|距离|比例尺/, 'route'],
+    [/里程表|里程|沿线|各[大]?站|火车|车站|路线|距离|比例尺/, 'route'],
     [/可能性|骰子|转盘/, 'probability'],
     [/规律|排列/, 'pattern'],
     [/量杯|容量|测量仪器/, 'measurement'],

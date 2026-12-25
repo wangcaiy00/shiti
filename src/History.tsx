@@ -54,13 +54,22 @@ const PERIODS: Array<[Period, string]> = [
   ['custom', '自定义'],
 ]
 
+const EXPLICIT_VISUAL_RE =
+  /看图|如图|下图|点子图|方格纸|左图|右图|钟面|统计图|展开图|数轴|计数器|量角器|刻度尺|里程表|沿线|画一个|画一画|阴影|涂色/
+
 function visualRow(row: Entry) {
-  return !!row.ai?.diagram || /看图|如图|点子图|方格纸|左图|右图|钟面|统计图|展开图|数轴|计数器|量角器|刻度尺/.test(row.prompt)
+  return !!row.ai?.diagram || EXPLICIT_VISUAL_RE.test(row.prompt)
+}
+function localDiagram(row: Entry): Exercise | null {
+  return diagramVariation(row.prompt, row.ai?.topic, row.subject, visualRow(row))
+}
+function requiresVisualComponent(row: Entry) {
+  return Boolean(localDiagram(row)) || EXPLICIT_VISUAL_RE.test(row.prompt)
 }
 function generateLocal(row: Entry): Exercise {
-  const visual = diagramVariation(row.prompt, row.ai?.topic, row.subject, visualRow(row))
+  const visual = localDiagram(row)
   if (visual) return visual
-  if (visualRow(row)) throw new Error('暂无法安全重建这道图题，请手动编写完整的变式题。')
+  if (requiresVisualComponent(row)) throw new Error('暂无法安全重建这道图题，请手动编写完整的变式题。')
   return variation(row.prompt)
 }
 function tryLocal(row: Entry): Exercise {
@@ -108,8 +117,8 @@ function Mini({ rows, close, build }: { rows: Entry[]; close: () => void; build:
     setBusy(true)
     setError('')
     try {
-      const next = rows.map((r, i) => visualRow(r) ? tryLocal(r) : draft[i])
-      const textual = rows.map((r,i)=>({r,i})).filter(({r})=>!visualRow(r))
+      const next = rows.map((r, i) => (requiresVisualComponent(r) ? tryLocal(r) : draft[i]))
+      const textual = rows.map((r, i) => ({ r, i })).filter(({ r }) => !requiresVisualComponent(r))
       if (textual.length) {
         const result = await api<{ items: Exercise[] }>('ai/variations', 'POST', {
           questions: textual.map(({r:{subject,prompt}}) => ({subject,prompt})),

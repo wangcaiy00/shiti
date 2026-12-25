@@ -1,12 +1,48 @@
 // Page-local recognition stays reusable. Only a resolved question can reference
 // another page, and those references are relative to its main answer box.
+const circled = '①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳'
+
 export function numberOf(value) {
-  const number = String(value ?? '')
-    .normalize('NFKC')
-    .trim()
+  const raw = String(value ?? '').normalize('NFKC').trim()
+  if (raw.length === 1) {
+    const idx = circled.indexOf(raw)
+    if (idx >= 0) return String(idx + 1)
+  }
+  const number = raw
     .replace(/^(?:第|\()\s*/, '')
     .replace(/\s*(?:题|[).、])$/, '')
   return /^(?:[1-9]\d{0,2}|[一二三四五六七八九十百]{1,4})$/.test(number) ? number : undefined
+}
+
+function subNumberFromPrompt(prompt) {
+  const s = String(prompt ?? '').trim()
+  const m = s.match(/^[（(]\s*([1-9]\d?)\s*[)）]/)
+  if (m) return m[1]
+  if (s.length && circled.includes(s[0])) return String(circled.indexOf(s[0]) + 1)
+  return undefined
+}
+
+function hasSubMarker(row) {
+  const sn = String(row?.sourceNumber ?? '').trim()
+  const pr = String(row?.prompt ?? '').trim()
+  return (
+    /^[（(]\s*[1-9]\d?\s*[)）]$/.test(sn) ||
+    (sn.length === 1 && circled.includes(sn)) ||
+    /^[（(]\s*[1-9]\d?\s*[)）]/.test(pr) ||
+    (pr.length > 0 && circled.includes(pr[0]))
+  )
+}
+
+function splitEmbeddedParent(prompt) {
+  const s = String(prompt ?? '').trim()
+  // Match a non-empty shared parent stem followed by subquestion (1) / （1） / ①
+  const m = s.match(
+    /^([\s\S]{6,}?)(?:\n|\s+|(?<=[。：:；;！!？?]))([（(]\s*1\s*[)）]|①)(?!\s*[+＋−\-×*÷/=＝])\s*([\s\S]+)$/,
+  )
+  if (!m) return null
+  const stem = m[1].trim()
+  if (!stem || /^[（(]\s*1\s*[)）]|^①/.test(stem)) return null
+  return { stem, marker: m[2], body: m[3].trim() }
 }
 
 export function validBox(box) {
@@ -35,10 +71,13 @@ function isMaterial(row, following) {
   // Older/flat responses may report a non-answerable data table as an
   // unanswered problem. Require both a descriptive stem and numbered children.
   if (!following || row.student?.trim() || row.answer?.trim() || asks.test(row.prompt)) return false
+  const nextChild = numberOf(following.sourceNumber) || subNumberFromPrompt(following.prompt)
   return (
-    /(?:下面|下表|下图|如图|如下|调查情况|统计表|统计图|阅读材料|调查结果)/.test(row.prompt) &&
-    numberOf(following.sourceNumber) === '1' &&
-    following.box?.[1] >= row.box?.[3] - 20
+    /(?:下面|下表|下图|如图|如下|调查情况|统计表|统计图|阅读材料|调查结果|里程表|价目表|时刻表)/.test(
+      row.prompt,
+    ) &&
+    nextChild === '1' &&
+    following.box?.[1] >= row.box?.[3] - 25
   )
 }
 
@@ -64,19 +103,19 @@ export function organize(result) {
   const materials = []
   function addMaterial(m) {
     if (!m || !validBox(m.box)) return
+    const rawText = String(m.text || m.prompt || '').trim().slice(0, 2000)
     const number =
       numberOf(m.number ?? m.sourceNumber) ||
-      numberOf(m.prompt?.match(/^([一二三四五六七八九十]+)[、.．]/)?.[1])
-    const text = String(m.text || m.prompt || '')
-      .trim()
-      .slice(0, 2000)
+      numberOf(
+        rawText.match(/^(?:第\s*)?([1-9]\d{0,2}|[一二三四五六七八九十百]{1,4})\s*[、.．)）:：]/)?.[1],
+      )
     if (materials.some((x) => x.number === number && x.box.join() === m.box.join())) return
     materials.push({
       number,
       box: m.box,
-      text,
+      text: rawText,
       kind: ['table', 'figure', 'text'].includes(m.kind) ? m.kind : 'figure',
-      continues: m.continues === true || nextPage.test(text),
+      continues: m.continues === true || nextPage.test(rawText),
     })
   }
   if (Array.isArray(result.materials)) result.materials.slice(0, 20).forEach(addMaterial)
@@ -104,35 +143,60 @@ export function organize(result) {
       .normalize('NFKC')
       .match(/^(.+?)\s*[-—(]\s*(\d{1,3})\)?$/)
     let parent = numberOf(row.parentNumber ?? split?.[1])
-    const child = numberOf(split?.[2] ?? row.sourceNumber)
+    const promptChild = subNumberFromPrompt(row.prompt)
+    const rawNum = numberOf(split?.[2] ?? row.sourceNumber)
+    const subMarked = hasSubMarker(row)
     const flow = flowOf(row)
     const [l, t, r] = row.box
-    const above = materials
-      .filter((m) => m.box[1] < t && (!parent || m.number === parent))
-      .sort((a, b) => b.box[1] - a.box[1])[0]
+    const aboveList = materials
+      .filter((m) => m.box[1] < t)
+      .sort((a, b) => b.box[1] - a.box[1])
+    // Handle VLM putting parent number (e.g. "4") in sourceNumber while prompt starts with "(1)"
+    if (!parent && promptChild && rawNum && aboveList[0]?.number === rawNum) {
+      parent = rawNum
+    }
+    const child = (parent && promptChild && rawNum === parent ? promptChild : rawNum) || promptChild
+    const above = parent
+      ? aboveList.find((m) => m.number === parent) || aboveList.find((m) => !m.number)
+      : aboveList[0]
     let material
-    if (parent && above) material = above
-    else if (
-      above &&
-      child &&
-      !parent &&
-      flow !== 'previous' &&
-      Math.min(r, above.box[2]) > Math.max(l, above.box[0])
-    ) {
+    if (parent && above) {
+      material = above
+    } else if (above && child && !parent && flow !== 'previous') {
+      const overlapsX = Math.min(r, above.box[2]) > Math.max(l, above.box[0])
       const first =
+        overlapsX &&
         t >= above.box[3] - 25 &&
-        t - above.box[3] < 140 &&
-        (child === '1' || /^[（(①-⑳]/.test(row.sourceNumber))
-      const sibling = prior?.material === above && +child === +prior.child + 1 && t - prior.box[3] < 160
-      if (first || sibling) {
+        t - above.box[3] < 160 &&
+        (child === '1' || subMarked)
+      const sameRowAsPrior =
+        prior?.material === above &&
+        Math.abs(t - prior.box[1]) < 95 &&
+        (+child === +prior.child + 1 || (subMarked && +child > +prior.child && +child <= +prior.child + 2))
+      const stackedSibling =
+        prior?.material === above &&
+        t >= prior.box[1] - 25 &&
+        t - prior.box[3] < 280 &&
+        (+child === +prior.child + 1 || (subMarked && +child > +prior.child && +child <= +prior.child + 2))
+      if (first || sameRowAsPrior || stackedSibling) {
         material = above
-        parent = above.number
+        parent = above.number || prior?.parent
       }
     }
+    const inheritedPending =
+      !material &&
+      !parent &&
+      prior?.pendingParent &&
+      child &&
+      (+child === +prior.child + 1 || (subMarked && +child > +prior.child)) &&
+      (Math.abs(t - prior.box[1]) < 95 || t - prior.box[3] < 280)
+    if (inheritedPending) parent = prior.parent
     const pendingParent =
       parent &&
       !material &&
-      (t < 260 || row.studentCorrect === null || (prior?.pendingParent && prior.parent === parent))
+      (t < 260 ||
+        row.studentCorrect === null ||
+        (prior?.pendingParent && prior.parent === parent))
     prior = { material, child, box: row.box, parent, pendingParent }
     const sourceNumber = parent && child ? parent + '-' + child : child
     return {
@@ -143,6 +207,107 @@ export function organize(result) {
       flow: flow || (pendingParent ? 'previous' : undefined),
     }
   })
+
+  // Fallback for real-world VLM outputs where the shared parent stem was embedded
+  // directly into subquestion (1)'s prompt instead of materials[], leaving (2), (3)...
+  // without the parent stem. Propagate the shared parent stem to all subsequent siblings!
+  let embedded
+  for (let i = 0; i < items.length; i++) {
+    const q = items[i]
+    if (!q || !validBox(q.box)) continue
+    if (q.material) {
+      embedded = undefined
+      continue
+    }
+    const emb = splitEmbeddedParent(q.prompt)
+    if (emb) {
+      const parentNum =
+        q.parentNumber ||
+        numberOf(
+          emb.stem.match(/^(?:第\s*)?([1-9]\d{0,2}|[一二三四五六七八九十百]{1,4})\s*[、.．)）:：]/)?.[1],
+        ) ||
+        (q.sourceNumber && q.sourceNumber !== '1' ? q.sourceNumber : undefined)
+      embedded = {
+        stem: emb.stem,
+        parentNum,
+        firstBox: q.box,
+        lastBox: q.box,
+        lastChild: 1,
+        diagram: !!q.diagram,
+      }
+      continue
+    }
+    if (!embedded) continue
+    const promptChild = subNumberFromPrompt(q.prompt)
+    const rawChild =
+      (q.sourceNumber && q.sourceNumber.includes('-')
+        ? q.sourceNumber.split('-').at(-1)
+        : q.sourceNumber) || promptChild
+    const childNum = Number(rawChild)
+    const subMarked = hasSubMarker(q)
+    const sameParent = Boolean(
+      embedded.parentNum && q.parentNumber && q.parentNumber === embedded.parentNum,
+    )
+    const sequential =
+      Number.isInteger(childNum) &&
+      childNum > embedded.lastChild &&
+      childNum <= embedded.lastChild + 2 &&
+      (subMarked || sameParent || (!q.parentNumber && childNum === embedded.lastChild + 1))
+    const nearPrev =
+      Math.abs(q.box[1] - embedded.lastBox[1]) < 95 ||
+      (q.box[1] >= embedded.lastBox[1] - 25 && q.box[1] - embedded.lastBox[3] < 280)
+    if (sequential && nearPrev && !String(q.prompt || '').startsWith(embedded.stem)) {
+      const [fl, ft, fr, fb] = embedded.firstBox
+      const [cl, ct, cr] = q.box
+      // Reuse the already-isolated shared material for subsequent siblings (3), (4)...
+      let m = embedded.material
+      if (!m && embedded.diagram) {
+        const sharedBox =
+          ct - ft >= 45 && ct < fb
+            ? [Math.min(fl, cl), ft, Math.max(fr, cr), Math.max(ft + 25, ct - 4)]
+            : embedded.firstBox
+        if (validBox(sharedBox)) {
+          m =
+            materials.find((x) => x.text === embedded.stem && x.box.join() === sharedBox.join()) ||
+            (() => {
+              const created = {
+                number: embedded.parentNum,
+                box: sharedBox,
+                text: embedded.stem,
+                kind: 'figure',
+                continues: false,
+              }
+              materials.push(created)
+              return created
+            })()
+          embedded.material = m
+        }
+      }
+      if (m) {
+        q.material = m
+        if (embedded.parentNum) {
+          q.parentNumber = embedded.parentNum
+          if (rawChild && !String(q.sourceNumber || '').startsWith(embedded.parentNum + '-')) {
+            q.sourceNumber = embedded.parentNum + '-' + rawChild
+          }
+        }
+      } else {
+        // Pure text shared parent stem: prepend cleanly without duplicating subquestion (1)'s crop.
+        q.prompt = (embedded.stem + '\n' + q.prompt).slice(0, 5000)
+        if (embedded.parentNum) {
+          q.parentNumber = embedded.parentNum
+          if (rawChild && !String(q.sourceNumber || '').startsWith(embedded.parentNum + '-')) {
+            q.sourceNumber = embedded.parentNum + '-' + rawChild
+          }
+        }
+      }
+      embedded.lastChild = childNum
+      embedded.lastBox = q.box
+    } else if (!sequential || !nearPrev) {
+      embedded = undefined
+    }
+  }
+
   for (const m of materials) {
     if (m.number && !items.some((q) => q.material === m) && (m.box[3] > 700 || !items.length))
       m.continues = true
@@ -222,14 +387,35 @@ export function boundaryPlans(a, b) {
   ) {
     const children = []
     for (const item of b.items) {
+      const prevMain = children.at(-1)?.main
+      const itemChild = Number(
+        (item.sourceNumber?.includes('-') ? item.sourceNumber.split('-').at(-1) : item.sourceNumber) ||
+          subNumberFromPrompt(item.prompt),
+      )
+      const prevChild = prevMain
+        ? Number(
+            (prevMain.sourceNumber?.includes('-')
+              ? prevMain.sourceNumber.split('-').at(-1)
+              : prevMain.sourceNumber) || subNumberFromPrompt(prevMain.prompt),
+          )
+        : 0
+      const isSiblingChild =
+        item !== head &&
+        prevMain &&
+        (item.parentNumber === group.number ||
+          (!item.parentNumber &&
+            Number.isInteger(itemChild) &&
+            itemChild === prevChild + 1 &&
+            (item.flow === 'previous' ||
+              hasSubMarker(item) ||
+              Math.abs(item.box[1] - prevMain.box[1]) < 95 ||
+              item.box[1] - prevMain.box[3] < 280)))
       if (
         item.saved ||
         item.parts?.length ||
-        item.flow !== 'previous' ||
-        (item.parentNumber
-          ? item.parentNumber !== group.number
-          : item !== head &&
-            Number(item.sourceNumber) !== Number(children.at(-1)?.main.sourceNumber) + 1)
+        (item === head ? item.flow !== 'previous' : item.flow !== 'previous' && !isSiblingChild) ||
+        (item.parentNumber && item.parentNumber !== group.number) ||
+        (item !== head && !isSiblingChild)
       )
         break
       children.push({ main: item, material: group, side: 1 })

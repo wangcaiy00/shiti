@@ -63,3 +63,21 @@ test('upper grade figure variants are generated, not text-only', () => {
   assert.ok(diagramVariation('Look at the picture. 看图写单词。', '', '英语', true)?.figure)
   assert.equal(diagramVariation('3+4=', '', '数学', false), null)
 })
+test('train mileage table and square plane problems generate valid printable variants with exact answers', () => {
+  const mileagePrompt =
+    '下面是“A市—E市”沿线各大站的火车里程表。\nA市—B市185千米，A市—C市423千米，A市—D市650千米，A市—E市916千米。\n(1)B市到C市有多少千米？画一画，算一算。\n(2)B市到E市有多少千米？'
+  for (let i = 0; i < 10; i++) {
+    const v = diagramVariation(mileagePrompt, '里程表问题', '数学', true)
+    assert.ok(v?.figure?.items.length > 10)
+    assert.match(v.prompt, /火车里程表/)
+    assert.match(v.prompt, /\(1\)/)
+    assert.match(v.prompt, /\(2\)/)
+    const nums = [...v.prompt.matchAll(/A市—[B-E]市(\d+)千米/g)].map((m) => Number(m[1]))
+    assert.equal(nums.length, 4)
+    assert.ok(nums[0] < nums[1] && nums[1] < nums[2] && nums[2] < nums[3])
+    assert.ok(v.answer.includes(String(nums[1] - nums[0])))
+  }
+  const sq = diagramVariation('求图中正方形的周长。', '正方形周长', '数学', true)
+  assert.ok(sq?.figure?.items.length)
+  assert.match(sq.prompt, /正方形的周长/)
+})

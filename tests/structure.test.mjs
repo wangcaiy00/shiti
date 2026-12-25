@@ -220,3 +220,106 @@ test('two-page graded scans save only wrong children and joined answers, with sc
   )
   assert.equal(calls.joint - before, 1)
 })
+
+test('subsequent subquestions (side-by-side, stacked, circled, or with embedded parent stem in Q1) all inherit shared material', () => {
+  // 1. Side-by-side (1) and (2) under an Arabic-numbered material where (2) is in the right column
+  const mat = {
+    number: '',
+    kind: 'figure',
+    box: [40, 20, 480, 210],
+    text: '4. 下面是“A市—E市”沿线各大站的火车里程表。A市—B市185千米，A市—C市423千米，A市—E市916千米。',
+  }
+  const q1 = {
+    sourceNumber: '(1)',
+    prompt: '(1) B市到C市有多少千米？',
+    student: '238',
+    answer: '238',
+    mark: 'tick',
+    box: [40, 240, 460, 440],
+  }
+  const q2 = {
+    sourceNumber: '2',
+    prompt: '(2) B市到E市有多少千米？',
+    student: '700',
+    answer: '731',
+    mark: 'cross',
+    box: [520, 245, 950, 445],
+  }
+  const q3 = {
+    sourceNumber: '③',
+    prompt: '③ C市到E市有多少千米？',
+    student: '400',
+    answer: '493',
+    mark: 'cross',
+    box: [40, 660, 950, 780],
+  }
+  const independent = {
+    sourceNumber: '5',
+    prompt: '5. 学校门前有一条公路，每隔3米种一棵树。',
+    student: '600',
+    answer: '600',
+    mark: 'tick',
+    box: [40, 810, 950, 920],
+  }
+  const organized = organize({ materials: [mat], items: [q1, q2, q3, independent] })
+  assert.equal(organized.materials[0].number, '4')
+  assert.deepEqual(
+    organized.items.map((x) => x.sourceNumber),
+    ['4-1', '4-2', '4-3', '5'],
+  )
+  assert.equal(organized.items[0].material, organized.materials[0])
+  assert.equal(organized.items[1].material, organized.materials[0])
+  assert.equal(organized.items[2].material, organized.materials[0])
+  assert.equal(organized.items[3].material, undefined)
+
+  // 2. VLM embeds parent stem inside Q1 instead of materials[]; Q2 and Q3 must inherit parent stem & figure
+  const emb1 = {
+    sourceNumber: '4',
+    prompt:
+      '4. 下面是“A市—E市”沿线各大站的火车里程表。A市—B市185千米，A市—C市423千米，A市—E市916千米。\n(1)B市到C市有多少千米？',
+    diagram: true,
+    box: [40, 20, 500, 430],
+  }
+  const emb2 = {
+    sourceNumber: '(2)',
+    prompt: '(2)B市到E市有多少千米？',
+    diagram: false,
+    box: [520, 250, 950, 430],
+  }
+  const emb3 = {
+    sourceNumber: '(3)',
+    prompt: '(3)C市到E市有多少千米？',
+    diagram: false,
+    box: [40, 460, 950, 580],
+  }
+  const embRes = organize({ items: [emb1, emb2, emb3, independent] })
+  assert.equal(embRes.materials.length, 1)
+  assert.equal(embRes.items[1].material, embRes.materials[0])
+  assert.equal(embRes.items[2].material, embRes.materials[0])
+  assert.equal(embRes.items[3].material, undefined)
+  withMaterial(embRes.items[1], embRes.items[1].material)
+  withMaterial(embRes.items[2], embRes.items[2].material)
+  assert.match(embRes.items[1].prompt, /火车里程表/)
+  assert.match(embRes.items[2].prompt, /火车里程表/)
+  assert.equal(embRes.items[1].sourceNumber, '4-2')
+  assert.equal(embRes.items[2].sourceNumber, '4-3')
+
+  // 3. Pure-text embedded parent stem propagates text to Q2 without duplicating Q1's crop
+  const textParent1 = {
+    sourceNumber: '6',
+    prompt: '6. 商店里钢笔每支12元，笔记本每本5元。(1)买3支钢笔要多少元？',
+    diagram: false,
+    box: [40, 100, 900, 240],
+  }
+  const textParent2 = {
+    sourceNumber: '2',
+    prompt: '(2)买4本笔记本要多少元？',
+    diagram: false,
+    box: [40, 260, 900, 380],
+  }
+  const txtRes = organize({ items: [textParent1, textParent2] })
+  assert.equal(txtRes.items[1].material, undefined)
+  assert.match(txtRes.items[1].prompt, /钢笔每支12元/)
+  assert.match(txtRes.items[1].prompt, /买4本笔记本/)
+  assert.equal(txtRes.items[1].sourceNumber, '6-2')
+})

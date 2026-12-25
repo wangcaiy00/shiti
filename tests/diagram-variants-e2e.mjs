@@ -58,6 +58,7 @@ try {
     .toBuffer()
   const samples = [
     '读一读，写一写。（左图：人民币纸币和硬币）____元；（右图：人民币纸币和硬币）____元。',
+    '下面是“A市—E市”沿线各大站的火车里程表。\nA市—B市185千米，A市—C市423千米，A市—D市650千米，A市—E市916千米。\n(1)B市到C市有多少千米？画一画，算一算。\n(2)B市到E市有多少千米？',
     '在点子图上画一个钝角。',
     '看图求圆的面积。',
   ]
@@ -79,15 +80,16 @@ try {
   }
   await label('错题本').click()
   await page.locator('.history .note').first().waitFor()
-  await label('快速变式小卷').click()
+  await label('全选').click()
+  await label('变式小卷').click()
   await page.locator('.mini-editor').waitFor()
   const imgs = page.locator('img[alt="新生成的题干与题图"]')
-  assert.equal(await imgs.count(), 3)
+  assert.equal(await imgs.count(), 4)
   for (const img of await imgs.all()) {
     const data = (await img.getAttribute('src')).split(',')[1]
     const meta = await sharp(Buffer.from(data, 'base64')).metadata()
     assert.ok(meta.height > 100)
-    const rgb = await sharp(Buffer.from(data, 'base64')).resize(100, 100).removeAlpha().raw().toBuffer()
+    const rgb = await sharp(Buffer.from(data, 'base64')).resize(200, 200).removeAlpha().raw().toBuffer()
     assert.ok([...rgb].some((v) => v < 100))
     for (let i = 0; i < rgb.length; i += 3)
       assert.ok(!(rgb[i] > 180 && rgb[i + 1] < 60 && rgb[i + 2] < 60), 'original red fixture leaked')

@@ -66,7 +66,7 @@ export function Generate({
   const [record, setRecord] = useState(false)
   const [previewImg, setPreviewImg] = useState<{
     src?: string
-    crop?: { page: Item['exam']['pages'][number]; q: Item['q']; clean?: boolean }
+    crop?: { pages: Item['exam']['pages']; q: Item['q']; clean?: boolean }
     title: string
   }>()
   const [stalePrompts, setStalePrompts] = useState<Map<string, string>>(new Map())
@@ -361,12 +361,12 @@ export function Generate({
                       title="点击查看大图"
                       onClick={() =>
                         setPreviewImg({
-                          crop: { page: exam.pages[q.page], q, clean: options.clean },
+                          crop: { pages: exam.pages, q, clean: options.clean },
                           title: sectioned ? sectionLabel : '第 ' + sectionLabel + ' 题',
                         })
                       }
                     >
-                      <Crop q={q} page={exam.pages[q.page]} clean={options.clean} />
+                      <Crop q={q} pages={exam.pages} clean={options.clean} />
                     </button>
                   )}
                 </div>

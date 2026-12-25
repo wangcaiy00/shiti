@@ -37,6 +37,7 @@ import {
   id,
   loadAll,
   normalizeSubject,
+  remapQuestion,
   samples,
   saveExam,
   type ArchiveCategory,
@@ -313,10 +314,7 @@ function App() {
             }
           })
 
-          const remappedOldQs = existingTarget.questions.map((q) => ({
-            ...q,
-            page: existingMap.get(q.page) ?? q.page,
-          }))
+          const remappedOldQs = existingTarget.questions.map(q => remapQuestion(q, existingMap))
           const addedQs = pickedQuestions(addedSourceMap)
           const merged: Exam = {
             ...existingTarget,

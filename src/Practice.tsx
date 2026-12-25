@@ -76,7 +76,7 @@ export function Practice({
                 title="点击查看大图"
                 onClick={() => setPreviewItem({ item, label: labels[i] })}
               >
-                <Crop q={q} page={exam.pages[q.page]} />
+                <Crop q={q} pages={exam.pages} />
               </button>
             )}
             <button className="text" onClick={() => teach(item)}>
@@ -95,7 +95,7 @@ export function Practice({
       })}
       {previewItem && (
         <ImageLightbox
-          crop={{ page: previewItem.item.exam.pages[previewItem.item.q.page], q: previewItem.item.q }}
+          crop={{ pages: previewItem.item.exam.pages, q: previewItem.item.q }}
           title={'第 ' + previewItem.label + ' 题原图'}
           close={() => setPreviewItem(undefined)}
         />
@@ -103,7 +103,7 @@ export function Practice({
       {lesson && (
         <Lesson
           prompt={lesson.q.text || ''}
-          page={lesson.exam.pages[lesson.q.page]}
+          pages={lesson.exam.pages}
           rect={lesson.q}
           close={() => teach(undefined)}
         />

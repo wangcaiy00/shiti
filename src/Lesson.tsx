@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { Play, Pause, ChevronRight, ChevronLeft, RotateCcw, LoaderCircle, Lightbulb } from 'lucide-react'
 import { api, useAccount } from './Account'
 import { ImageLightbox, Popup } from './common'
-import { imageOf, cropCanvas } from './image'
+import { imageOf, questionCanvas } from './image'
 import type { Page, Question } from './model'
 import { mathSteps, type Explanation } from './mathSteps'
 
@@ -214,7 +214,7 @@ function Player({ data, local }: { data: Explanation; local: boolean }) {
 export function Lesson({
   image,
   prompt,
-  page,
+  pages,
   rect,
   entryUrl,
   close,
@@ -222,7 +222,7 @@ export function Lesson({
   image?: string
   entryUrl?: string
   prompt: string
-  page?: Page
+  pages?: Page[]
   rect?: Question
   close: () => void
 }) {
@@ -237,8 +237,8 @@ export function Lesson({
     async function load() {
       let url =
         image ||
-        (page && rect
-          ? cropCanvas(await imageOf(page.url), rect, true).toDataURL('image/jpeg', 0.96)
+        (pages && rect
+          ? (await questionCanvas(pages, rect, true)).toDataURL('image/jpeg', 0.96)
           : undefined)
       if (entryUrl) {
         const img = await imageOf(entryUrl)

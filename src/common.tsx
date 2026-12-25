@@ -1,7 +1,7 @@
 import { useRef, useEffect, useState, type ReactNode, type PointerEvent } from 'react'
 import { X, ChevronRight, ArrowLeft, ZoomIn, ZoomOut } from 'lucide-react'
 import { subjects, type Rect, type Page, type Question, clamp } from './model'
-import { drawCrop, imageOf } from './image'
+import { cropLayout, questionCanvas } from './image'
 
 export function Popup({
   title,
@@ -103,36 +103,20 @@ export function Subject({
     </select>
   )
 }
-export function Crop({
-  page,
-  q,
-  clean = false,
-  masks = q.masks,
-}: {
-  page: Page
-  q: Question
-  clean?: boolean
-  masks?: Rect[]
-}) {
+export function Crop({ pages, q, clean = false }: { pages: Page[]; q: Question; clean?: boolean }) {
   const canvas = useRef<HTMLCanvasElement>(null)
+  const { width, height } = cropLayout(pages, q)
   useEffect(() => {
     let stale = false
-    imageOf(page.url).then((img) => {
-      if (stale) return
-      const ctx = canvas.current!.getContext('2d')!
-      drawCrop(ctx, img, q, clean, masks)
+    questionCanvas(pages, q, clean).then((image) => {
+      if (stale || !canvas.current) return
+      canvas.current.getContext('2d')!.drawImage(image, 0, 0, width, height)
     })
     return () => {
       stale = true
     }
-  }, [page, q, clean, masks])
-  return (
-    <canvas
-      ref={canvas}
-      width={Math.max(1, Math.round(page.width * q.w))}
-      height={Math.max(1, Math.round(page.height * q.h))}
-    />
-  )
+  }, [pages, q, clean, width, height])
+  return <canvas ref={canvas} width={width} height={height} />
 }
 export function Help({ close }: { close: () => void }) {
   return (
@@ -169,7 +153,7 @@ export function ImageLightbox({
   close,
 }: {
   src?: string
-  crop?: { page: Page; q: Question; clean?: boolean; masks?: Rect[] }
+  crop?: { pages: Page[]; q: Question; clean?: boolean }
   title?: string
   action?: { label: string; onClick: () => void }
   close: () => void
@@ -250,7 +234,7 @@ export function ImageLightbox({
         >
           <div className="lightbox-frame" style={{ width: zoom + '%' }}>
             {crop ? (
-              <Crop page={crop.page} q={crop.q} clean={crop.clean} masks={crop.masks} />
+              <Crop pages={crop.pages} q={crop.q} clean={crop.clean} />
             ) : src ? (
               <img src={src} alt={title} />
             ) : null}

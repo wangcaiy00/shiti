@@ -6,14 +6,31 @@ import { originals } from './sources.mjs'
 import { layout, teach } from './workbook.mjs'
 import { groupPages } from './grouping.mjs'
 import { structured } from './vision.mjs'
-import { questionRect } from './crop.mjs'
-import { grade, checkedVariants } from './grading.mjs'
+import { boundaryPlans } from './structure.mjs'
+import { compositeCrop, questionRect } from './crop.mjs'
+import { grade, gradeBoundary, checkedVariants } from './grading.mjs'
 import { variations, requireThat as check } from './deepseek.mjs'
 
 const hash = (value) => createHash('sha256').update(value).digest('hex')
 const validId = (x) => typeof x === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(x)
-const SCAN_VERSION = 5
+const SCAN_VERSION = 6
 const inFlight = new Map()
+function manuallyCorrect(q, decisions) {
+  return (
+    Array.isArray(decisions) &&
+    decisions
+      .slice(0, 60)
+      .some(
+        (d) =>
+          d &&
+          d.sourceNumber === q.sourceNumber &&
+          Number.isFinite(d.x) &&
+          Number.isFinite(d.y) &&
+          Math.abs(d.x - q.rect.x) < 0.08 &&
+          Math.abs(d.y - q.rect.y) < 0.05,
+      )
+  )
+}
 function transaction(db, fn) {
   db.exec('BEGIN IMMEDIATE')
   try {
@@ -161,13 +178,18 @@ export function local(db, owner, model, limit) {
       url,
     )
   }
-  function confirm(id, digest) {
-    if (
-      !digest ||
-      typeof digest !== 'string' ||
-      one('SELECT id FROM annotations WHERE owner=? AND id=?', id)
-    )
+  function confirm(id, digest, editedCrop = false) {
+    const current = one('SELECT detail FROM annotations WHERE owner=? AND id=?', id)
+    if (current) {
+      if (editedCrop)
+        db.prepare('UPDATE annotations SET detail=? WHERE owner=? AND id=?').run(
+          JSON.stringify({ ...JSON.parse(current.detail), editedCrop: true }),
+          owner,
+          id,
+        )
       return
+    }
+    if (!digest || typeof digest !== 'string') return
     const row = one('SELECT result FROM scans WHERE owner=? AND digest=?', digest)
     let q
     if (row) {
@@ -178,9 +200,16 @@ export function local(db, owner, model, limit) {
           .flatMap((v) => v?.items || [])
           .find((item) => item.id === id)
     }
+    if (!q) {
+      const rows = db
+        .prepare('SELECT result FROM scan_pairs WHERE owner=? AND (first=? OR second=?)')
+        .all(owner, digest, digest)
+      q = rows.flatMap((r) => JSON.parse(r.result).items).find((item) => item.id === id)
+    }
     if (!q) return
     const detail = {
       ...q,
+      editedCrop,
       basis: '人工复核收录',
       reason: q.verdict === 'wrong' ? q.reason : '人工确认错题',
       saved: true,
@@ -194,7 +223,199 @@ export function local(db, owner, model, limit) {
     )
     log(id, '复核错题', q.basis)
   }
-  async function scan({ url, sourceId, name, pageNo, fileId, refresh = false, mode = 'graded' }) {
+  function saveReadings(page, crops, { sourceId, name, pageNo, digest, mode }) {
+    let added = 0
+    const canonicalPrompt = (raw) => {
+      const prompt = raw.normalize('NFC').replace(/\s+/g, ' ').trim()
+      return /^[\d\s+−\-×*÷/=()_?]+$/.test(prompt) && !/\d\s+\d/.test(prompt)
+        ? prompt
+            .replace(/\s/g, '')
+            .replaceAll('−', '-')
+            .replace(/=(_+|\(\)|\?)?$/, '')
+        : prompt
+            .normalize('NFKC')
+            .replace(/^\d{1,3}\s*(?:[、)）]|[.．](?!\d))\s*/, '')
+            .replace(/[（(]\s*[)）]/g, '()')
+            .replace(/[\s\u3000]+/g, '')
+            .replace(/[。．.,，、；;：:!！?？]+$/g, '')
+            .toLowerCase()
+    }
+    const findPrior = (q, crop) => {
+      const canonical = canonicalPrompt(q.prompt)
+      const fingerprint = hash(
+        JSON.stringify(
+          q.parts?.length
+            ? [page.subject, digest, q.sourceNumber || canonical, q.pair || 'material']
+            : [page.subject, q.diagram ? (crop ? hash(crop) : canonical) : canonical],
+        ),
+      )
+      let prior = one(
+        'SELECT id,digest,detail FROM annotations WHERE owner=? AND fingerprint=?',
+        fingerprint,
+      )
+      if (!prior) {
+        // Old versions could include an already-filled result in the prompt
+        // or omit blank brackets on unit conversions. Match same source page & expression.
+        const previous = db
+          .prepare('SELECT id,digest,detail FROM annotations WHERE owner=? AND digest=?')
+          .all(owner, digest)
+        const text = q.originalReading?.prompt || q.prompt
+        const normText = canonicalPrompt(text)
+        const normCur = canonicalPrompt(q.prompt)
+        prior = previous.find((row) => {
+          const old = JSON.parse(row.detail)
+          const oldNorm = canonicalPrompt(old.prompt || '')
+          // Some v5 rows have only the child text and a page-local index.
+          // Match that suffix only at the same physical location.
+          const oldChild = !old.parts && oldNorm.length >= 3 && normCur.endsWith(oldNorm)
+          if (
+            q.parts?.length &&
+            (oldChild ||
+              (old.sourceNumber &&
+                q.sourceNumber &&
+                (old.sourceNumber === q.sourceNumber ||
+                  (!old.parts && old.sourceNumber === q.sourceNumber.split('-').at(-1)))))
+          ) {
+            // Match only the same physical child, never a nearby old table.
+            return (
+              old.rect &&
+              Math.abs(old.rect.y - q.rect.y) < 0.035 &&
+              Math.abs(old.rect.x - q.rect.x) < 0.08 &&
+              (!old.pair || old.pair === q.pair)
+            )
+          }
+          if (old.diagram || q.diagram) return false
+          if (old.prompt === text && old.sourceNumber === q.sourceNumber) return true
+          const sameNo = !old.sourceNumber || !q.sourceNumber || old.sourceNumber === q.sourceNumber
+          return sameNo && (oldNorm === normCur || oldNorm === normText)
+        })
+        if (prior) {
+          db.prepare('UPDATE annotations SET fingerprint=? WHERE owner=? AND id=?').run(
+            fingerprint,
+            owner,
+            prior.id,
+          )
+        }
+      }
+      return { prior, fingerprint }
+    }
+    const shouldRefreshPrompt = (existingPrompt, oldDetailPrompt, nextPrompt) => {
+      const cur = (existingPrompt || '').trim()
+      const old = (oldDetailPrompt || '').trim()
+      const next = (nextPrompt || '').trim()
+      if (!next || cur === next) return false
+      if (!cur || cur === old) return true
+      return normalizePromptSlot(cur) === next
+    }
+    for (const { q, w, h, crop } of crops) {
+      q.prompt = normalizePromptSlot(q.prompt)
+      const { prior, fingerprint } = findPrior(q, crop)
+      const now = Date.now()
+      q.saved = true
+      if (prior) {
+        q.id = prior.id
+        if (prior.digest === digest) {
+          // Re-scanning or upgrading the exact same page: refresh crop, annotation metadata,
+          // and unedited prompt without duplicating error counts or overwriting manual edits.
+          const oldDetail = prior.detail ? JSON.parse(prior.detail) : {}
+          const row = one('SELECT prompt FROM mistakes WHERE owner=? AND id=?', q.id)
+          if (oldDetail.editedCrop) {
+            q.editedCrop = true
+          } else if (row && shouldRefreshPrompt(row.prompt, oldDetail.prompt, q.prompt)) {
+            db.prepare(
+              'UPDATE mistakes SET prompt=?,picture=?,width=?,height=?,updated_at=? WHERE owner=? AND id=?',
+            ).run(q.prompt, crop.toString('base64'), w, h, now, owner, q.id)
+          } else {
+            db.prepare(
+              'UPDATE mistakes SET picture=?,width=?,height=?,updated_at=? WHERE owner=? AND id=?',
+            ).run(crop.toString('base64'), w, h, now, owner, q.id)
+          }
+          db.prepare('UPDATE annotations SET detail=? WHERE owner=? AND id=?').run(
+            JSON.stringify(q),
+            owner,
+            q.id,
+          )
+        } else {
+          log(q.id, '再次出错', name + ' · 第 ' + pageNo + ' 页 · ' + q.student.slice(0, 100))
+          db.prepare('UPDATE mistakes SET archived_at=NULL,updated_at=? WHERE owner=? AND id=?').run(
+            now,
+            owner,
+            q.id,
+          )
+        }
+      } else {
+        run(
+          'INSERT INTO mistakes(owner,id,source_id,source_name,subject,page_no,prompt,picture,width,height,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+          q.id,
+          sourceId,
+          name,
+          page.subject,
+          pageNo,
+          q.prompt,
+          crop.toString('base64'),
+          w,
+          h,
+          now,
+          now,
+        )
+        run('INSERT INTO annotations VALUES(?,?,?,?,?)', q.id, fingerprint, digest, JSON.stringify(q))
+        log(q.id, '识别错题', name)
+        added++
+      }
+    }
+    if (mode === 'homework') {
+      const now = Date.now()
+      for (const q of page.items) {
+        if (q.flow) continue
+        q.prompt = normalizePromptSlot(q.prompt)
+        const { prior } = findPrior(q, null)
+        if (prior && prior.digest === digest) {
+          const row = one('SELECT id,prompt FROM mistakes WHERE owner=? AND id=?', prior.id)
+          if (row) {
+            q.id = prior.id
+            q.saved = true
+            const oldDetail = prior.detail ? JSON.parse(prior.detail) : {}
+            if (oldDetail.editedCrop) q.editedCrop = true
+            if (q.verdict === 'wrong' && shouldRefreshPrompt(row.prompt, oldDetail.prompt, q.prompt)) {
+              db.prepare('UPDATE mistakes SET prompt=?,updated_at=? WHERE owner=? AND id=?').run(
+                q.prompt,
+                now,
+                owner,
+                q.id,
+              )
+            }
+            db.prepare('UPDATE annotations SET detail=? WHERE owner=? AND id=?').run(
+              JSON.stringify(q),
+              owner,
+              q.id,
+            )
+          }
+        }
+      }
+    }
+    return added
+  }
+  function readingFor(row, mode) {
+    if (!row) return
+    const { byMode, ...current } = JSON.parse(row.result)
+    const page = (current.mode || 'graded') === mode ? current : byMode?.[mode]
+    if (page?.version === SCAN_VERSION) return page
+  }
+  function savedFlags(items) {
+    for (const item of items) {
+      item.saved = !!one('SELECT id FROM mistakes WHERE owner=? AND id=?', item.id)
+    }
+  }
+  async function scan({
+    url,
+    sourceId,
+    name,
+    pageNo,
+    fileId,
+    refresh = false,
+    mode = 'graded',
+    keepRight,
+  }) {
     check(model.vision && model.apiKey, 503, '未启用视觉模型。')
     check(
       validId(sourceId) &&
@@ -214,25 +435,15 @@ export function local(db, owner, model, limit) {
     const bytes = Buffer.from(url.slice(23), 'base64'),
       digest = hash(bytes)
     const cached = () => one('SELECT result FROM scans WHERE owner=? AND digest=?', digest)
-    const pickCached = (row) => {
-      if (!row) return null
-      try {
-        const parsed = JSON.parse(row.result)
-        if (parsed.version === SCAN_VERSION && (parsed.mode || 'graded') === mode) {
-          const { byMode: _drop, ...rest } = parsed
-          return rest
-        }
-        const alt = parsed.byMode?.[mode]
-        if (alt?.version === SCAN_VERSION) return alt
-      } catch {}
-      return null
+    const pickCached = (row) => readingFor(row, mode)
+    function bindPage() {
+      files.link(digest, fileId)
+      run('INSERT OR REPLACE INTO scan_pages VALUES(?,?,?,?,?)', sourceId, pageNo, mode, digest)
     }
     function reuse(page) {
       const copy = structuredClone(page)
-      for (const item of copy.items) {
-        item.saved = !!one('SELECT id FROM mistakes WHERE owner=? AND id=?', item.id)
-      }
-      files.link(digest, fileId)
+      savedFlags(copy.items)
+      bindPage()
       return { ...copy, digest, reused: true, added: 0 }
     }
     const oldPage = !refresh ? pickCached(cached()) : null
@@ -255,6 +466,11 @@ export function local(db, owner, model, limit) {
       const { width, height } = meta
       const page = await grade(model, url, { mode })
       page.version = SCAN_VERSION
+      page.revision = randomUUID()
+      page.edges = {
+        previous: page.items.some((q) => q.flow === 'previous'),
+        next: page.items.some((q) => q.flow === 'next') || page.materials.some((m) => m.continues),
+      }
       page.mode = mode
       const gray = await image.clone().greyscale().raw().toBuffer()
       const crops = []
@@ -275,7 +491,12 @@ export function local(db, owner, model, limit) {
         q.id = randomUUID()
         // In homework grading mode, wait for parent confirmation before inserting into 错题本
         // so one-click manual overrides never pollute 错题本.
-        if (mode !== 'homework' && q.verdict === 'wrong') {
+        if (mode !== 'homework' && q.verdict === 'wrong' && !manuallyCorrect(q, keepRight)) {
+          if (q.parts?.length) {
+            const regions = [...q.parts, q].map(({ rect }) => ({ image, rect }))
+            crops.push({ q, ...(await compositeCrop(regions)) })
+            continue
+          }
           const crop = await image
             .clone()
             .extract({ left, top, width: w, height: h })
@@ -288,162 +509,19 @@ export function local(db, owner, model, limit) {
         const hit = cached()
         const hitPage = !refresh ? pickCached(hit) : null
         if (hitPage) return reuse(hitPage)
-        let added = 0
-        const canonicalPrompt = (raw) => {
-          const prompt = raw.normalize('NFC').replace(/\s+/g, ' ').trim()
-          return /^[\d\s+−\-×*÷/=()_?]+$/.test(prompt) && !/\d\s+\d/.test(prompt)
-            ? prompt
-                .replace(/\s/g, '')
-                .replaceAll('−', '-')
-                .replace(/=(_+|\(\)|\?)?$/, '')
-            : prompt
-                .normalize('NFKC')
-                .replace(/^\d{1,3}\s*(?:[、)）]|[.．](?!\d))\s*/, '')
-                .replace(/[（(]\s*[)）]/g, '()')
-                .replace(/[\s\u3000]+/g, '')
-                .replace(/[。．.,，、；;：:!！?？]+$/g, '')
-                .toLowerCase()
-        }
-        const findPrior = (q, crop) => {
-          const canonical = canonicalPrompt(q.prompt)
-          const fingerprint = hash(JSON.stringify([page.subject, q.diagram ? (crop ? hash(crop) : canonical) : canonical]))
-          let prior = one(
-            'SELECT id,digest,detail FROM annotations WHERE owner=? AND fingerprint=?',
-            fingerprint,
-          )
-          if (!prior) {
-            // Old versions could include an already-filled result in the prompt
-            // or omit blank brackets on unit conversions. Match same source page & expression.
-            const previous = db
-              .prepare('SELECT id,digest,detail FROM annotations WHERE owner=? AND digest=?')
-              .all(owner, digest)
-            const text = q.originalReading?.prompt || q.prompt
-            const normText = canonicalPrompt(text)
-            const normCur = canonicalPrompt(q.prompt)
-            prior = previous.find((row) => {
-              const old = JSON.parse(row.detail)
-              if (old.diagram || q.diagram) return false
-              if (old.prompt === text && old.sourceNumber === q.sourceNumber) return true
-              const oldNorm = canonicalPrompt(old.prompt || '')
-              const sameNo = !old.sourceNumber || !q.sourceNumber || old.sourceNumber === q.sourceNumber
-              return sameNo && (oldNorm === normCur || oldNorm === normText)
-            })
-            if (prior) {
-              db.prepare('UPDATE annotations SET fingerprint=? WHERE owner=? AND id=?').run(
-                fingerprint,
-                owner,
-                prior.id,
-              )
-            }
-          }
-          return { prior, fingerprint }
-        }
-        const shouldRefreshPrompt = (existingPrompt, oldDetailPrompt, nextPrompt) => {
-          const cur = (existingPrompt || '').trim()
-          const old = (oldDetailPrompt || '').trim()
-          const next = (nextPrompt || '').trim()
-          if (!next || cur === next) return false
-          if (!cur || cur === old) return true
-          return normalizePromptSlot(cur) === next
-        }
-        for (const { q, w, h, crop } of crops) {
-          q.prompt = normalizePromptSlot(q.prompt)
-          const { prior, fingerprint } = findPrior(q, crop)
-          const now = Date.now()
-          q.saved = true
-          if (prior) {
-            q.id = prior.id
-            if (prior.digest === digest) {
-              // Re-scanning or upgrading the exact same page: refresh crop, annotation metadata,
-              // and unedited prompt without duplicating error counts or overwriting manual edits.
-              const oldDetail = prior.detail ? JSON.parse(prior.detail) : {}
-              const row = one('SELECT prompt FROM mistakes WHERE owner=? AND id=?', q.id)
-              if (row && shouldRefreshPrompt(row.prompt, oldDetail.prompt, q.prompt)) {
-                db.prepare(
-                  'UPDATE mistakes SET prompt=?,picture=?,width=?,height=?,updated_at=? WHERE owner=? AND id=?',
-                ).run(q.prompt, crop.toString('base64'), w, h, now, owner, q.id)
-              } else {
-                db.prepare(
-                  'UPDATE mistakes SET picture=?,width=?,height=?,updated_at=? WHERE owner=? AND id=?',
-                ).run(crop.toString('base64'), w, h, now, owner, q.id)
-              }
-              db.prepare('UPDATE annotations SET detail=? WHERE owner=? AND id=?').run(
-                JSON.stringify(q),
-                owner,
-                q.id,
-              )
-            } else {
-              log(q.id, '再次出错', name + ' · 第 ' + pageNo + ' 页 · ' + q.student.slice(0, 100))
-              db.prepare(
-                'UPDATE mistakes SET archived_at=NULL,updated_at=? WHERE owner=? AND id=?',
-              ).run(now, owner, q.id)
-            }
-          } else {
-            run(
-              'INSERT INTO mistakes(owner,id,source_id,source_name,subject,page_no,prompt,picture,width,height,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
-              q.id,
-              sourceId,
-              name,
-              page.subject,
-              pageNo,
-              q.prompt,
-              crop.toString('base64'),
-              w,
-              h,
-              now,
-              now,
-            )
-            run(
-              'INSERT INTO annotations VALUES(?,?,?,?,?)',
-              q.id,
-              fingerprint,
-              digest,
-              JSON.stringify(q),
-            )
-            log(q.id, '识别错题', name)
-            added++
-          }
-        }
-        if (mode === 'homework') {
-          const now = Date.now()
-          for (const q of page.items) {
-            q.prompt = normalizePromptSlot(q.prompt)
-            const { prior } = findPrior(q, null)
-            if (prior && prior.digest === digest) {
-              const row = one('SELECT id,prompt FROM mistakes WHERE owner=? AND id=?', prior.id)
-              if (row) {
-                q.id = prior.id
-                q.saved = true
-                const oldDetail = prior.detail ? JSON.parse(prior.detail) : {}
-                if (q.verdict === 'wrong' && shouldRefreshPrompt(row.prompt, oldDetail.prompt, q.prompt)) {
-                  db.prepare('UPDATE mistakes SET prompt=?,updated_at=? WHERE owner=? AND id=?').run(
-                    q.prompt,
-                    now,
-                    owner,
-                    q.id,
-                  )
-                }
-                db.prepare('UPDATE annotations SET detail=? WHERE owner=? AND id=?').run(
-                  JSON.stringify(q),
-                  owner,
-                  q.id,
-                )
-              }
-            }
-          }
-        }
+        const added = saveReadings(page, crops, { sourceId, name, pageNo, digest, mode })
         const byMode = {}
         if (hit) {
           try {
             const prev = JSON.parse(hit.result)
             const prevMode = prev.mode || 'graded'
-            if (prev.version === SCAN_VERSION && prevMode !== mode) {
+            if (prevMode !== mode) {
               const { byMode: _drop, ...clean } = prev
               byMode[prevMode] = clean
             }
             if (prev.byMode && typeof prev.byMode === 'object') {
               for (const [m, v] of Object.entries(prev.byMode)) {
-                if (m !== mode && v?.version === SCAN_VERSION) byMode[m] = v
+                if (m !== mode && v?.items) byMode[m] = v
               }
             }
           } catch {}
@@ -459,7 +537,7 @@ export function local(db, owner, model, limit) {
           JSON.stringify(stored),
           Date.now(),
         )
-        files.link(digest, fileId)
+        bindPage()
         return { ...page, digest, added }
       })
     }
@@ -471,8 +549,132 @@ export function local(db, owner, model, limit) {
       inFlight.delete(key)
     }
   }
+  async function scanPair({ sourceId, name, pageNo, first, second, mode = 'graded', keepRight }) {
+    check(
+      validId(sourceId) &&
+        typeof name === 'string' &&
+        name.trim() &&
+        name.length <= 45 &&
+        Number.isInteger(pageNo) &&
+        pageNo >= 1 &&
+        pageNo < 20 &&
+        ['graded', 'homework'].includes(mode) &&
+        first !== second &&
+        [first, second].every((d) => typeof d === 'string' && /^[a-f0-9]{64}$/.test(d)),
+      400,
+      '跨页信息不完整。',
+    )
+    // Never trust caller-supplied questions or look for neighbours in other
+    // papers. A cache hit must also have been bound to this paper and mode.
+    const sources = [first, second]
+    function read() {
+      return sources.map((digest, i) =>
+        readingFor(
+          one(
+            'SELECT s.result FROM scans s JOIN scan_pages p ON p.owner=s.owner AND p.digest=s.digest ' +
+              'WHERE s.owner=? AND p.source=? AND p.page=? AND p.mode=? AND s.digest=?',
+            sourceId,
+            pageNo + i,
+            mode,
+            digest,
+          ),
+          mode,
+        ),
+      )
+    }
+    const pages = read()
+    check(pages.every(Boolean), 404, '请先识别同一份试卷的相邻两页。')
+    const revision = pages.map((p) => p.revision).join(':')
+    const key = [owner, first, second, mode, revision].join(':')
+    if (inFlight.has(key)) await inFlight.get(key)
+    const hit = one(
+      'SELECT result FROM scan_pairs WHERE owner=? AND first=? AND second=? AND mode=? AND revision=?',
+      first,
+      second,
+      mode,
+      revision,
+    )
+    if (hit) {
+      const result = JSON.parse(hit.result)
+      savedFlags(result.items)
+      return { ...result, reused: true, added: 0 }
+    }
+    const plans = boundaryPlans(...pages)
+    if (!plans.length) return { items: [], added: 0 }
+    check(model.vision && model.apiKey, 503, '未启用视觉模型。')
+    async function resolve() {
+      const images = sources.map((digest) =>
+        sharp(one('SELECT image FROM scans WHERE owner=? AND digest=?', digest).image),
+      )
+      const resolved = []
+      const region = (side, part) => ({ image: images[side], rect: part.rect })
+      const { main, material, continuation } = plans[0]
+      const regions = material
+        ? [region(0, material), ...plans.map((p) => region(1, p.main))]
+        : [...(main.parts || []).map((p) => region(0, p)), region(0, main), region(1, continuation)]
+      limit(owner)
+      const joint = await compositeCrop(regions)
+      const answers = await gradeBoundary(model, plans, mode, joint.crop)
+      for (const [i, q] of answers.entries()) {
+        if (!q) continue
+        const { main, side } = plans[i]
+        // Never store sibling answers in a child's mistake image.
+        const crop =
+          plans.length > 1 && mode === 'graded' && q.verdict === 'wrong'
+            ? await compositeCrop([region(0, material), region(1, main)])
+            : joint
+        q.id = randomUUID()
+        q.pair = sources[1 - side]
+        q.side = side
+        q.replaces = [main.id, continuation?.id].filter(Boolean)
+        resolved.push({ q, ...crop })
+      }
+      return transaction(db, () => {
+        check(
+          read()
+            .map((p) => p?.revision)
+            .join(':') === revision,
+          409,
+          '页面已变化，请重新复核。',
+        )
+        let added = 0
+        for (const entry of resolved) {
+          const { q } = entry
+          const crops =
+            mode === 'graded' && q.verdict === 'wrong' && !manuallyCorrect(q, keepRight?.[q.side])
+              ? [entry]
+              : []
+          added += saveReadings({ subject: pages[q.side].subject, items: [q] }, crops, {
+            sourceId,
+            name,
+            pageNo: pageNo + q.side,
+            digest: sources[q.side],
+            mode,
+          })
+        }
+        const result = { items: resolved.map((r) => r.q) }
+        run(
+          'INSERT OR REPLACE INTO scan_pairs VALUES(?,?,?,?,?,?)',
+          first,
+          second,
+          mode,
+          revision,
+          JSON.stringify(result),
+        )
+        return { ...result, added }
+      })
+    }
+    const task = resolve()
+    inFlight.set(key, task)
+    try {
+      return await task
+    } finally {
+      inFlight.delete(key)
+    }
+  }
   return {
     scan,
+    scanPair,
     original,
     enrich,
     practice,
@@ -485,21 +687,28 @@ export function local(db, owner, model, limit) {
         if (proof) return proof
       }
       if (body.format !== 'proof') await limit(owner)
-      const paper=await layout(model,body)
-      if(body.format!=='paper')return paper
-      const digest=hash(Buffer.from(body.url.slice(23),'base64'))
-      const record=one('SELECT result FROM scans WHERE owner=? AND digest=?',digest)
-      let items=record ? JSON.parse(record.result).items : []
+      const paper = await layout(model, body)
+      if (body.format !== 'paper') return paper
+      const digest = hash(Buffer.from(body.url.slice(23), 'base64'))
+      const record = one('SELECT result FROM scans WHERE owner=? AND digest=?', digest)
+      let items = record ? JSON.parse(record.result).items : []
       // Direct blank uploads have no grading record. Read ambiguous writing
       // separately without creating scans or adding anything to the bank.
-      if(!items.length&&needsReadings(paper)){
-        try{
-          const read=await grade(model,body.url)
-          items=read.items.map(q=>{const [l,t,r,b]=q.box;return {...q,rect:{x:l/1000,y:t/1000,w:(r-l)/1000,h:(b-t)/1000}}})
-        }catch{ /* unsupported evidence stays visibly uncertain */ }
+      if (!items.length && needsReadings(paper)) {
+        try {
+          const read = await grade(model, body.url)
+          items = read.items.map((q) => {
+            const [l, t, r, b] = q.box
+            return { ...q, rect: { x: l / 1000, y: t / 1000, w: (r - l) / 1000, h: (b - t) / 1000 } }
+          })
+        } catch {
+          /* unsupported evidence stays visibly uncertain */
+        }
       }
-      try{return rebuildPaper(paper,items)}catch{
-        check(false,502,'未读到可排版的完整题目，请对照原卷后重试。')
+      try {
+        return rebuildPaper(paper, items)
+      } catch {
+        check(false, 502, '未读到可排版的完整题目，请对照原卷后重试。')
       }
     },
     group: async (body) => {

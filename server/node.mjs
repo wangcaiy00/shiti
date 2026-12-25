@@ -81,6 +81,7 @@ export function createApi(config) {
   db.exec(readFileSync(new URL('./migrations/0000_mistakes.sql', import.meta.url), 'utf8'))
   db.exec(readFileSync(new URL('./migrations/0001_local.sql', import.meta.url), 'utf8'))
   db.exec(readFileSync(new URL('./migrations/0002_sources.sql', import.meta.url), 'utf8'))
+  db.exec(readFileSync(new URL('./migrations/0003_boundaries.sql', import.meta.url), 'utf8'))
 
   // Idempotent schema upgrade for existing databases (e.g. production SQLite)
   const userCols = new Set(db.prepare('PRAGMA table_info(users)').all().map((c) => c.name))

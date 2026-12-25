@@ -1,0 +1,222 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { createServer } from 'node:http'
+import { readFileSync } from 'node:fs'
+import { DatabaseSync } from 'node:sqlite'
+import { boundaryPlans, locatePageEdges, organize, withMaterial } from '../server/structure.mjs'
+import { local } from '../server/local.mjs'
+import { gradeBoundary } from '../server/grading.mjs'
+import { sheets, material, pages, joined } from './structured-fixture.mjs'
+
+test('material and numbered tasks are different units even with a flat erroneous reading', () => {
+  const [first, second, independent] = pages[0].items
+  const table = {
+    ...material,
+    prompt: '下面是图书角藏书统计表。',
+    sourceNumber: '四',
+    student: '',
+    answer: '',
+  }
+  const { items, materials } = organize({ items: [table, first, second, independent] })
+  assert.equal(materials.length, 1)
+  assert.deepEqual(
+    items.map((q) => q.sourceNumber),
+    ['四-1', '四-2', '5'],
+  )
+  assert.equal(items[0].material, materials[0])
+  assert.equal(items[1].material, materials[0])
+  assert.equal(items[2].material, undefined)
+  assert.equal(
+    organize({ items: [{ ...table, prompt: '请填写下面的统计表。' }, first] }).items.length,
+    2,
+  )
+  const both = organize({ ...pages[0], items: [table, first, second] })
+  assert.equal(both.items.length, 2)
+  assert.equal(both.materials.length, 1)
+  assert.equal(
+    organize({ items: [{ ...first, sourceNumber: '3.14' }] }).items[0].sourceNumber,
+    undefined,
+  )
+})
+
+test('only compatible boundaries join, consecutive subquestions remain independent', () => {
+  const a = { subject: '数学', ...organize(pages[0]) }
+  const b = { subject: '数学', ...organize(pages[1]) }
+  const plans = boundaryPlans(a, b)
+  assert.equal(plans.length, 1)
+  assert.equal(plans[0].continuation, b.items[0])
+  assert.deepEqual(boundaryPlans(a, { ...b, subject: '英语' }), [])
+  assert.deepEqual(boundaryPlans(a, { ...b, items: b.items.slice(1) }), [])
+  const ordinary = { ...a, items: [{ ...a.items.at(-1), flow: undefined }] }
+  assert.deepEqual(boundaryPlans(ordinary, { ...b, items: [{ ...b.items[0], flow: undefined }] }), [])
+  const left = { ...a, materials: [{ ...material, continues: true }], items: [] }
+  const right = { ...b, items: a.items.slice(0, 2).map((q) => ({ ...q, flow: 'previous' })) }
+  const children = boundaryPlans(left, right)
+  assert.equal(children.length, 2)
+  for (const p of children) {
+    withMaterial(p.main, p.material, -1)
+    assert.equal(p.main.parts[0].delta, -1)
+    assert.match(p.main.prompt, /故事书15本/)
+    assert.equal(p.continuation, undefined)
+  }
+})
+
+test('OCR recovers a dropped top answer only with an explicit continuation and matching neighbour', () => {
+  const a = { subject: '数学', ...organize(pages[0]) }
+  const b = { subject: '数学', ...organize({ ...pages[1], items: pages[1].items.slice(1) }) }
+  const lines = [
+    { text: '第 5 题（接上页作答）', l: 50, t: 90, r: 490, b: 115 },
+    { text: '36+12=49棵', l: 150, t: 170, r: 470, b: 205 },
+  ]
+  locatePageEdges(b, lines.slice(1))
+  assert.equal(b.items.length, 2)
+  locatePageEdges(b, lines)
+  assert.equal(b.items[0].flow, 'previous')
+  assert.equal(boundaryPlans(a, b).length, 1)
+  assert(b.items[0].box[3] < b.items[1].box[1])
+  const nextPage = organize({
+    items: [
+      { ...pages[0].items[0], parentNumber: '四', box: [30, 80, 700, 260] },
+      { ...pages[0].items[1], parentNumber: '四' },
+    ],
+  })
+  assert.deepEqual(
+    nextPage.items.map((i) => i.flow),
+    ['previous', 'previous'],
+  )
+})
+
+test('two-page graded scans save only wrong children and joined answers, with scoped idempotent review', async (t) => {
+  const db = new DatabaseSync(':memory:')
+  t.after(() => db.close())
+  db.exec(
+    "PRAGMA foreign_keys=ON; CREATE TABLE users(id TEXT PRIMARY KEY); INSERT INTO users VALUES ('a'),('b');",
+  )
+  for (const name of ['0000_mistakes', '0001_local', '0002_sources', '0003_boundaries']) {
+    const sql = readFileSync('server/migrations/' + name + '.sql', 'utf8')
+    db.exec(sql)
+    db.exec(sql)
+  }
+  const calls = { full: 0, joint: 0, other: 0 }
+  const server = createServer(async (req, res) => {
+    let data = ''
+    for await (const c of req) data += c
+    const { messages } = JSON.parse(data)
+    const guide = messages[0].content
+    let result
+    if (guide.includes('sameQuestion')) {
+      calls.joint++
+      const input = JSON.parse(messages[1].content[0].text)
+      result = Array.isArray(input)
+        ? { results: pages[0].items.slice(0, 2).map((row) => ({ ...row, sameQuestion: true })) }
+        : joined
+    } else if (guide.includes('items')) result = pages[calls.full++ % 2]
+    else {
+      calls.other++
+      const input = messages[1].content[0].text
+      assert.match(input, /图书角藏书统计表/)
+      result = pages[0].items[input.includes('一共') ? 1 : 0]
+    }
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(result) } }] }))
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => server.close())
+  const model = {
+    model: 'test',
+    apiKey: 'synthetic-only',
+    endpoint: 'http://127.0.0.1:' + server.address().port,
+    timeoutMs: 5000,
+    maxTokens: 8192,
+    vision: true,
+  }
+  const [a, b] = ['a', 'b'].map((owner) => local(db, owner, model, () => {}))
+  const urls = (await sheets()).map((buf) => 'data:image/jpeg;base64,' + buf.toString('base64'))
+  const request = { name: '双页测试', sourceId: 'paper', pageNo: 1 }
+  const scan = (svc, pageNo, extra = {}) =>
+    svc.scan({ ...request, pageNo, url: urls[pageNo - 1], ...extra })
+  const left = await scan(a, 1)
+  const right = await scan(a, 2)
+  const pair = { ...request, first: left.digest, second: right.digest }
+  assert.deepEqual(
+    left.items.map((i) => [i.sourceNumber, i.verdict]),
+    [
+      ['四-1', 'right'],
+      ['四-2', 'wrong'],
+      ['5', 'review'],
+    ],
+  )
+  assert.deepEqual(
+    right.items.map((i) => i.verdict),
+    ['review', 'right', 'right'],
+  )
+  assert.deepEqual([left.added, right.added], [1, 0])
+  await assert.rejects(b.scanPair(pair), { status: 404 })
+  await assert.rejects(a.scanPair({ ...pair, sourceId: 'another' }), { status: 404 })
+  await assert.rejects(a.scanPair({ ...pair, pageNo: 2 }), { status: 404 })
+  await assert.rejects(a.scanPair({ ...pair, mode: 'homework' }), { status: 404 })
+  const [onceOnly, again] = await Promise.all([a.scanPair(pair), a.scanPair(pair)])
+  assert.equal(onceOnly.added + again.added, 1)
+  const q = onceOnly.items[0]
+  assert.deepEqual(q.replaces, [left.items[2].id, right.items[0].id])
+  assert.deepEqual(q.parts[0].rect, right.items[0].rect)
+  assert.equal(q.parts[0].delta, 1)
+  assert.equal(q.verdict, 'wrong')
+  assert.match(q.student, /49/)
+  assert.match(q.solution, /48/)
+  assert.equal((await scan(a, 1)).reused, true)
+  assert.equal((await scan(a, 2)).reused, true)
+  assert.equal((await a.scanPair(pair)).added, 0)
+  assert.deepEqual(calls, { full: 2, joint: 1, other: 2 })
+  const records = db.prepare('SELECT * FROM mistakes WHERE owner=?')
+  const rows = records.all('a')
+  assert.equal(rows.length, 2)
+  assert.equal(records.all('b').length, 0)
+  assert(rows.every((r) => r.height > 300))
+  assert.match(rows.find((r) => r.id !== q.id).prompt, /故事书15本/)
+  db.prepare("UPDATE mistakes SET prompt='人工改过的题干' WHERE owner='a'").run()
+  // Simulate the v5 annotation for a freestanding child with no parent label.
+  const child = left.items[1]
+  const legacy = {
+    ...child,
+    parts: undefined,
+    sourceNumber: undefined,
+    prompt: pages[0].items[1].prompt,
+  }
+  db.prepare("UPDATE annotations SET detail=?, fingerprint='old-child' WHERE owner='a' AND id=?").run(
+    JSON.stringify(legacy),
+    child.id,
+  )
+  a.confirm(q.id, left.digest, true)
+  db.prepare("UPDATE mistakes SET picture='edited' WHERE owner='a' AND id=?").run(q.id)
+  await scan(a, 1, { refresh: true })
+  await scan(a, 2, { refresh: true })
+  assert.equal((await a.scanPair(pair)).added, 0)
+  assert(records.all('a').every((r) => r.prompt === '人工改过的题干'))
+  assert.equal(records.all('a').find((r) => r.id === q.id).picture, 'edited')
+  assert.equal(db.prepare("SELECT count(*) AS n FROM practice_log WHERE action='识别错题'").get().n, 2)
+  assert.equal(records.all('a').length, 2)
+  assert.throws(() => b.original(left.digest))
+  const before = calls.joint
+  const children = pages[0].items.slice(0, 2).map((item, i) => ({
+    main: { ...item, sourceNumber: String(i + 1), flow: 'previous' },
+    material: left.materials[0],
+    side: 1,
+  }))
+  const answers = await gradeBoundary(
+    model,
+    children,
+    'homework',
+    Buffer.from(urls[0].slice(23), 'base64'),
+  )
+  assert.deepEqual(
+    answers.map((q) => [q.sourceNumber, q.verdict, q.parts[0].delta]),
+    [
+      ['四-1', 'right', -1],
+      ['四-2', 'wrong', -1],
+    ],
+  )
+  assert.equal(calls.joint - before, 1)
+})

@@ -459,7 +459,7 @@ export function alignQuestionBoxes(items, spans, W, H, angleDeg = 0) {
     const isCell = itemIsGridCell[i]
     const head = itemHeads[i],
       full = itemPromptCleans[i],
-      srcNum = itemHasSharedNum[i] ? undefined : q.sourceNumber
+      srcNum = itemHasSharedNum[i] ? undefined : String(q.sourceNumber || '').split('-').at(-1)
     // Guard against matching far-away OCR spans in other sections or other columns
     const maxYDrift = isCell ? Math.max(90, vlmH * 1.1) : Math.max(165, vlmH * 1.45)
     const padX = isCell ? 45 : 80
@@ -476,7 +476,7 @@ export function alignQuestionBoxes(items, spans, W, H, angleDeg = 0) {
       if (/^[A-Ha-h][.．、)）]/.test(s.text.trim()) && !/^[A-Ha-h][.．、)）]/.test(itemBodyPrompts[i].trim()))
         continue
       let score = charOverlap(sc.slice(0, 22), head) * 5.0 + charOverlap(sc, full) * 1.5
-      const numMatch = s.text.trim().match(/^(\d{1,3})\s*[.．、)）]?/)
+      const numMatch = s.text.trim().match(/^[（(]?(\d{1,3})\s*[.．、)）]?/)
       if (srcNum && numMatch && numMatch[1] === srcNum) score += 3.0
       else if (srcNum && numMatch && numMatch[1] !== srcNum && !head.startsWith(numMatch[1]))
         score -= 2.5

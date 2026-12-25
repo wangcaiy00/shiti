@@ -26,7 +26,10 @@ export interface Page {
   fileName?: string
   fileId?: string
   scanDigest?: string
-  scanMode?:'homework'|'graded'
+  scanSource?: string
+  scanPage?: number
+  scanEdges?: { previous: boolean; next: boolean }
+  scanMode?: 'homework' | 'graded'
   url: string
   width: number
   height: number
@@ -37,7 +40,21 @@ export interface Rect {
   w: number
   h: number
 }
+export interface QuestionPart {
+  page: number
+  role: 'material' | 'continuation'
+  kind?: 'table' | 'figure' | 'text'
+  rect: Rect
+  masks?: Rect[]
+}
 export interface Reading {
+  parentNumber?: string
+  answerRect?: Rect
+  stemRect?: Rect
+  parts?: (Omit<QuestionPart, 'page'> & { delta: number })[]
+  flow?: 'previous' | 'next'
+  replaces?: string[]
+  side?: number
   sourceNumber?: string
   id: string
   prompt: string
@@ -53,11 +70,13 @@ export interface Reading {
   detail?: string
   diagram: boolean
   saved?: boolean
-  initialDecision?: { verdict: string; basis:string; mark:string; student:string }
-  originalReading?: { student:string; answer:string; mark:string; confidence:number; reason:string }
+  initialDecision?: { verdict: string; basis: string; mark: string; student: string }
+  originalReading?: { student: string; answer: string; mark: string; confidence: number; reason: string }
   rect: Rect
 }
 export interface Question extends Rect {
+  parts?: QuestionPart[]
+  adjusted?: boolean
   sourceNumber?: string
   textOnly?: boolean
   ai?: Reading
@@ -70,6 +89,28 @@ export interface Question extends Rect {
   analysis?: string
   answer?: string
   sourceId?: string
+}
+export function locationOn(q: Question, page: number) {
+  return q.page === page ? q : q.parts?.find((p) => p.page === page && p.role === 'continuation')?.rect
+}
+
+export function questionPages(q: Question) {
+  return [...new Set([q.page, ...(q.parts || []).map((p) => p.page)])].sort((a, b) => a - b)
+}
+
+export function remapQuestion(q: Question, map: Map<number, number>): Question {
+  const page = map.get(q.page) ?? q.page
+  if (!q.parts?.length) return { ...q, page }
+  const parts = q.parts.filter((p) => map.has(p.page)).map((p) => ({ ...p, page: map.get(p.page)! }))
+  if (parts.length === q.parts.length) return { ...q, page, parts }
+  // A split/deletion must never point the surviving box at a different sheet.
+  const ai = q.ai && {
+    ...q.ai,
+    verdict: 'review' as const,
+    verified: false,
+    basis: '跨页内容已拆出，请复核',
+  }
+  return { ...q, page, parts, ai, selected: false }
 }
 export interface Options {
   title: string

@@ -109,7 +109,7 @@ test('per-account atomic scans, idempotent parallel retries, no correction overw
   db.exec(
     "PRAGMA foreign_keys=ON; CREATE TABLE users(id TEXT PRIMARY KEY); INSERT INTO users VALUES ('a'),('b');",
   )
-  for (const migration of ['0000_mistakes', '0001_local', '0002_sources']) {
+  for (const migration of ['0000_mistakes', '0001_local', '0002_sources', '0003_boundaries']) {
     const sql = readFileSync('server/migrations/' + migration + '.sql', 'utf8')
     db.exec(sql)
     db.exec(sql)
@@ -253,18 +253,41 @@ test('scan cache automatically upgrades legacy v1 scans and supports explicit re
   const { model, calls } = await responder(t, [payload(), payload()])
   const db = new DatabaseSync(':memory:')
   t.after(() => db.close())
-  db.exec("PRAGMA foreign_keys=ON; CREATE TABLE users(id TEXT PRIMARY KEY); INSERT INTO users VALUES ('a');")
-  for (const migration of ['0000_mistakes', '0001_local', '0002_sources']) {
+  db.exec(
+    "PRAGMA foreign_keys=ON; CREATE TABLE users(id TEXT PRIMARY KEY); INSERT INTO users VALUES ('a');",
+  )
+  for (const migration of ['0000_mistakes', '0001_local', '0002_sources', '0003_boundaries']) {
     db.exec(readFileSync('server/migrations/' + migration + '.sql', 'utf8'))
   }
   const a = local(db, 'a', model, () => {})
   const url = 'data:image/jpeg;base64,' + readFileSync('tests/sheet.jpg').toString('base64')
   const body = { url, sourceId: 's1', name: 'test', pageNo: 1 }
-  // First scan writes version=5
+  // Keep the legacy mode readable for manual confirmations during an upgrade.
+  const { createHash } = await import('node:crypto')
+  const bytes = Buffer.from(url.slice(23), 'base64')
+  const digest = createHash('sha256').update(bytes).digest('hex')
+  db.prepare('INSERT INTO scans VALUES(?,?,?,?,?,?,?,?)').run(
+    'a',
+    digest,
+    's1',
+    'test',
+    1,
+    bytes,
+    JSON.stringify({
+      version: 1,
+      items: [],
+      byMode: { homework: { version: 5, items: [{ id: 'prior' }] } },
+    }),
+    1,
+  )
   const first = await a.scan(body)
-  assert.equal(first.version, 5)
+  assert.equal(first.version, 6)
+  assert.equal(
+    JSON.parse(db.prepare('SELECT result FROM scans').get().result).byMode.homework.items[0].id,
+    'prior',
+  )
   assert.equal(calls(), 1)
-  // Normal repeat reuses v2 cache
+  // Normal repeat reuses the upgraded cache
   const reused = await a.scan(body)
   assert.equal(reused.reused, true)
   assert.equal(calls(), 1)
@@ -351,7 +374,7 @@ test('homework mode grades ungraded diagram/table, blank, and word problems with
   const db = new DatabaseSync(':memory:')
   t.after(() => db.close())
   db.exec("PRAGMA foreign_keys=ON; CREATE TABLE users(id TEXT PRIMARY KEY); INSERT INTO users VALUES ('u1');")
-  for (const migration of ['0000_mistakes', '0001_local', '0002_sources']) {
+  for (const migration of ['0000_mistakes', '0001_local', '0002_sources', '0003_boundaries']) {
     db.exec(readFileSync('server/migrations/' + migration + '.sql', 'utf8'))
   }
   const recheckWrong = JSON.stringify({
@@ -548,7 +571,7 @@ test('same-digest re-scan updates unedited mistake prompt and links homework mod
   const db = new DatabaseSync(':memory:')
   t.after(() => db.close())
   db.exec("PRAGMA foreign_keys=ON; CREATE TABLE users(id TEXT PRIMARY KEY); INSERT INTO users VALUES ('u1');")
-  for (const migration of ['0000_mistakes', '0001_local', '0002_sources']) {
+  for (const migration of ['0000_mistakes', '0001_local', '0002_sources', '0003_boundaries']) {
     db.exec(readFileSync('server/migrations/' + migration + '.sql', 'utf8'))
   }
   const itemV1 = {

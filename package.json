@@ -19,7 +19,8 @@
     "test:history": "node tests/history.mjs",
     "test:vision": "node tests/vision-live.mjs",
     "test:workbook": "node tests/workbook.mjs",
-    "test:local": "node --test tests/backend.test.mjs tests/accounts.test.mjs tests/variants.test.mjs tests/grading.test.mjs tests/workbook-unit.test.mjs tests/question-layout.test.mjs tests/reprint.test.mjs tests/grouping.test.mjs tests/responseSlots.test.mjs",
+    "test:local": "node --test tests/backend.test.mjs tests/accounts.test.mjs tests/variants.test.mjs tests/grading.test.mjs tests/structure.test.mjs tests/workbook-unit.test.mjs tests/question-layout.test.mjs tests/reprint.test.mjs tests/grouping.test.mjs tests/responseSlots.test.mjs",
+    "test:structure": "node tests/structured-e2e.mjs",
     "test:ux": "node tests/ux-accept.mjs"
   },
   "dependencies": {

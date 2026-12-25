@@ -2492,7 +2492,7 @@ main {
 /* Clean badge-only overlays on the exam photo:
    Unfocused items show ONLY a compact clickable numbered pill (no overlapping
    rectangles cluttering the paper, especially green right answers). Clicking a
-   badge reveals its crisp frame with 4 corner + 4 mid-edge resize handles. */
+   question or its badge reveals the frame and resize handles. */
 .board.manual .qbox,
 .board.manual .qbox b {
   pointer-events: none;
@@ -2501,11 +2501,46 @@ main {
 .qbox:not(.focused) {
   border-color: transparent;
   background: transparent;
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.shared-material {
+  position: absolute;
   pointer-events: none;
-  cursor: default;
+  border: 1px dashed #4770b1;
+  border-radius: 5px;
+  color: #31558d;
+  font-size: 11px;
+  background: #4877c009;
+  text-indent: 3px;
+  line-height: 16px;
+}
+.shared-material span {
+  position: absolute;
+  right: 0;
+  bottom: 100%;
+  padding: 0 4px;
+  background: #eef5ff;
+  border-radius: 4px 4px 0 0;
+}
+
+.question-pages {
+  display: inline-flex;
+  gap: 4px;
+}
+.question-pages button {
+  background: #edf4ff;
+  color: #28579e;
+  border: 0;
+  border-radius: 6px;
+  font-size: 12px;
+  padding: 4px 7px;
+  min-height: 28px;
 }
 
 .qbox b {
+  z-index: 6;
   top: 2px;
   left: 2px;
   transform: none;

@@ -1012,7 +1012,7 @@ export function Notebook({
                     aria-label="点击查看原题大图"
                     onClick={() => setPreviewItem({ exam, q })}
                   >
-                    <Crop page={exam.pages[q.page]} q={q} clean />
+                    <Crop pages={exam.pages} q={q} clean />
                   </button>
                 </article>
               )
@@ -1049,7 +1049,7 @@ export function Notebook({
       )}
       {previewItem && (
         <ImageLightbox
-          crop={{ page: previewItem.exam.pages[previewItem.q.page], q: previewItem.q, clean: true }}
+          crop={{ pages: previewItem.exam.pages, q: previewItem.q, clean: true }}
           title={`${previewItem.exam.name} · 第 ${previewItem.q.page + 1} 页`}
           action={{
             label: '看原卷',

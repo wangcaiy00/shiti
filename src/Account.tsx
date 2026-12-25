@@ -1748,7 +1748,7 @@ export function Tutor({
             title="点击放大查看原题图"
             onClick={() => setPreviewOpen(true)}
           >
-            <Crop q={q} page={exam.pages[q.page]} clean />
+            <Crop q={q} pages={exam.pages} clean />
           </button>
           <label>
             题目文字
@@ -1810,7 +1810,7 @@ export function Tutor({
       </div>
       {previewOpen && (
         <ImageLightbox
-          crop={{ page: exam.pages[q.page], q, clean: true }}
+          crop={{ pages: exam.pages, q, clean: true }}
           title={exam.name + ' · 原题图片'}
           close={() => setPreviewOpen(false)}
         />

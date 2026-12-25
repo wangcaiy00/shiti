@@ -42,6 +42,11 @@ function validatePaper(e, id) {
         typeof q.selected === 'boolean' &&
         isList(q.masks, 300) &&
         q.masks.every(rect) &&
+        (q.parts === undefined ||
+          (isList(q.parts, 8) && q.parts.every(p => rect(p.rect) &&
+            ['material', 'continuation'].includes(p.role) && Number.isInteger(p.page) &&
+            p.page >= 0 && p.page < e.pages.length &&
+            (!p.masks || (isList(p.masks, 300) && p.masks.every(rect)))))) &&
         (!q.text || (typeof q.text === 'string' && q.text.length <= 5000)) &&
         (!q.analysis || (typeof q.analysis === 'string' && q.analysis.length <= 60000)),
     ) &&
@@ -214,7 +219,7 @@ export async function api(request, context) {
     if (service && path === '/api/ai/group' && method === 'POST') {
       return json(await service.group(await payload(request, paperLimit)))
     }
-    if (service && path === '/api/ai/scan' && method === 'POST') {
+    if (service && ['/api/ai/scan', '/api/ai/scan-pair'].includes(path) && method === 'POST') {
       const body = await payload(request, paperLimit)
       if (isChild) {
         check(
@@ -223,7 +228,7 @@ export async function api(request, context) {
           '孩子学习模式下仅支持 AI 检查作业，上传已批改试卷请由家长操作。',
         )
       }
-      return json(await service.scan(body))
+      return json(path.endsWith('scan-pair') ? await service.scanPair(body) : await service.scan(body))
     }
     if (service && path === '/api/practice' && method === 'POST')
       return json(service.practice(await payload(request)))
@@ -254,7 +259,7 @@ export async function api(request, context) {
       if (method === 'PUT') {
         const body = await payload(request, 900000)
         await bank.save(qid, body)
-        service?.confirm(qid, body.scanDigest)
+        service?.confirm(qid, body.scanDigest, body.editedCrop === true)
         return json({ ok: true })
       }
       if (method === 'PATCH') {

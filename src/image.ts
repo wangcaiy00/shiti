@@ -241,3 +241,41 @@ export function cropCanvas(img: HTMLImageElement, q: Question, clean: boolean) {
   drawCrop(ctx, img, q, clean)
   return ctx.canvas
 }
+
+// Keep masks in their own page coordinates. Never take the bounding rectangle
+// of a material and a child: that would also capture the intervening children.
+export function cropLayout(pages: Page[], q: Question) {
+  const parts = q.parts || []
+  const rows = [
+    ...parts.filter((p) => p.role === 'material'),
+    { page: q.page, rect: q, masks: q.masks },
+    ...parts.filter((p) => p.role === 'continuation'),
+  ].map((p) => {
+    const page = pages[p.page]
+    return { ...p, page, width: page.width * p.rect.w, height: page.height * p.rect.h }
+  })
+  const width = Math.max(...rows.map((p) => p.width))
+  const height = rows.reduce((sum, p) => sum + p.height, 0) + (rows.length - 1) * 12
+  const scale = Math.min(1, 2400 / Math.max(width, height))
+  return {
+    rows,
+    width: Math.max(1, Math.round(width * scale)),
+    height: Math.max(1, Math.round(height * scale)),
+    scale,
+  }
+}
+
+export async function questionCanvas(pages: Page[], q: Question, clean: boolean) {
+  const { rows, width, height, scale } = cropLayout(pages, q)
+  if (rows.length === 1) return cropCanvas(await imageOf(rows[0].page.url), q, clean)
+  const ctx = surface(width, height)
+  let y = 0
+  for (const row of rows) {
+    const img = await imageOf(row.page.url)
+    const region = cropCanvas(img, { ...q, ...row.rect, masks: row.masks || [] }, clean)
+    ctx.drawImage(region, 0, y, row.width * scale, row.height * scale)
+    y += (row.height + 12) * scale
+    region.width = 1
+  }
+  return ctx.canvas
+}

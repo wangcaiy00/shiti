@@ -306,7 +306,8 @@ export function parseQuestion(raw: string): PaperQuestion {
 }
 export function originalNumber(q: Question) {
   const source = q.sourceNumber || q.ai?.sourceNumber || splitNumber(q.text || '').number
-  return source && /^\d{1,3}$/.test(source) ? source : undefined
+  return source && /^(?:\d{1,3}|[一二三四五六七八九十百]{1,4})(?:-(?:\d{1,3}|[一二三四五六七八九十百]{1,4}))?$/.test(source)
+    ? source : undefined
 }
 export function printableText({ exam, q }: Item, opt: Options) {
   if (!q.text?.trim() || q.masks.length) return false

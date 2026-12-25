@@ -4,7 +4,7 @@ import {
   typesetQuestion,
   wrap,
 } from './questionLayout'
-import { cropCanvas, imageOf, waitFrame } from './image'
+import { questionCanvas, waitFrame } from './image'
 import type { Item, Options } from './model'
 
 // The preview, PDF and print styles all use the same A4 rasters. A question
@@ -19,9 +19,7 @@ export async function compose(items: Item[], opt: Options, cancelled: () => bool
   canvas.width = w
   canvas.height = h
   const ctx = canvas.getContext('2d', { alpha: false })!
-  let y = 0,
-    source = '',
-    image: HTMLImageElement | undefined
+  let y = 0
 
   function text(
     str: string,
@@ -97,12 +95,7 @@ export async function compose(items: Item[], opt: Options, cancelled: () => bool
       if (typeset) {
         crop = typesetQuestion(q.text!, w - 2 * pad, label, kind)
       } else {
-        const page = exam.pages[q.page]
-        if (!image || source !== page.url) {
-          source = page.url
-          image = await imageOf(source)
-        }
-        crop = cropCanvas(image, q, opt.clean)
+        crop = await questionCanvas(exam.pages, q, opt.clean)
       }
       const ratio = crop.height / crop.width
       // Judge, choice, and short fill-in-the-blank questions already have inline answer slots.
@@ -118,7 +111,7 @@ export async function compose(items: Item[], opt: Options, cancelled: () => bool
       const headingNeed = hasHeading && qIdx === 0 ? 78 : 0
       const width = Math.min(
         w - 2 * pad,
-        Math.max(440, (typeset ? 1 : q.w) * (w - 2 * pad) * 1.5),
+        Math.max(440, (typeset || q.parts?.length ? 1 : q.w) * (w - 2 * pad) * 1.5),
         (h - 382 - space - 156 - headingNeed) / ratio,
       )
       const height = width * ratio

@@ -792,6 +792,7 @@ export function History({
                       </span>
                     )}
                     <span className="note-source" title={r.sourceName + ' · 第 ' + r.pageNo + ' 页'}>
+                      {r.ai?.parts?.length && r.ai.sourceNumber ? r.ai.sourceNumber + ' · ' : ''}
                       {r.sourceName} · 第 {r.pageNo} 页
                     </span>
                     {source && (

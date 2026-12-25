@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react'
 import { ScanText, LoaderCircle } from 'lucide-react'
 import { api, useAccount } from './Account'
-import { cropCanvas, imageOf } from './image'
+import { questionCanvas, imageOf } from './image'
 import { Crop, ImageLightbox, Popup } from './common'
 import { imageUrl, type Entry } from './bank'
 import type { Item } from './model'
@@ -30,17 +30,20 @@ export function Transcribe({
   useEffect(() => {
     if (auto && !text) read()
   }, [])
+  async function sourceCanvas(clean: boolean) {
+    if (item) return questionCanvas(item.exam.pages, item.q, clean)
+    const img = await imageOf(imageUrl(entry!))
+    const c = document.createElement('canvas')
+    c.width = img.naturalWidth
+    c.height = img.naturalHeight
+    c.getContext('2d')!.drawImage(img, 0, 0)
+    return c
+  }
   async function proofread() {
     report('正在核对题图…')
     setError('')
     try {
-      const img = await imageOf(item ? item.exam.pages[item.q.page].url : imageUrl(entry!))
-      const crop = item ? cropCanvas(img, item.q, false) : document.createElement('canvas')
-      if (!item) {
-        crop.width = img.naturalWidth
-        crop.height = img.naturalHeight
-        crop.getContext('2d')!.drawImage(img, 0, 0)
-      }
+      const crop = await sourceCanvas(false)
       const result = await api<{ prompt: string; note: string }>('ai/proofread', 'POST', {
         url: crop.toDataURL('image/jpeg', 0.95),
         prompt: text,
@@ -59,15 +62,7 @@ export function Transcribe({
     setFeedback('')
     try {
       const { recognize } = await import('./ocr')
-      const img = await imageOf(item ? item.exam.pages[item.q.page].url : imageUrl(entry!))
-      let c
-      if (item) c = cropCanvas(img, item.q, true)
-      else {
-        c = document.createElement('canvas')
-        c.width = img.naturalWidth
-        c.height = img.naturalHeight
-        c.getContext('2d')!.drawImage(img, 0, 0)
-      }
+      const c = await sourceCanvas(true)
       const result = await recognize(c, session?.provider === 'sites', report)
       setOriginal(text)
       setText(result.text)
@@ -104,7 +99,7 @@ export function Transcribe({
           onClick={() => setPreviewOpen(true)}
         >
           {item ? (
-            <Crop q={item.q} page={item.exam.pages[item.q.page]} clean />
+            <Crop q={item.q} pages={item.exam.pages} clean />
           ) : (
             <img src={imageUrl(entry!)} alt="原题图" />
           )}
@@ -190,7 +185,7 @@ export function Transcribe({
       </div>
       {previewOpen && (
         <ImageLightbox
-          crop={item ? { page: item.exam.pages[item.q.page], q: item.q, clean: true } : undefined}
+          crop={item ? { pages: item.exam.pages, q: item.q, clean: true } : undefined}
           src={!item && entry ? imageUrl(entry) : undefined}
           title="原题图片"
           close={() => setPreviewOpen(false)}

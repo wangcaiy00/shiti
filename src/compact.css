@@ -16,6 +16,9 @@
   .workspace.generate .cta .actions button{min-width:0;flex:1 1 auto;padding:0 9px;gap:4px;white-space:nowrap;font-size:14px}
   .workspace.generate .cta .actions button.primary{flex-grow:2}
   .generate .settings,.generate .qlist,.review .qlist{min-height:0;overflow:auto;overscroll-behavior:contain}
+  @media (max-width:740px) {
+    .workspace.review .qlist{overflow:visible}
+  }
   .workspace :is(.settings-tabs,.cta){flex-shrink:0}
   .page-picture .paper-thumb{width:100%;display:block}
   .filtered-count{white-space:nowrap;font-size:12px;color:#496280}

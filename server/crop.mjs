@@ -1,3 +1,5 @@
+import sharp from 'sharp'
+
 // Coordinates are model estimates or OCR-grounded bounds.
 // Use local row background contrast so shadowed paper works and dark table edges aren't mistaken for ink.
 function rowContrast(gray, width, left, right, y) {
@@ -87,4 +89,35 @@ export function questionRect(q, items, gray, width, height) {
   top = Math.max(lo, first - pad)
   bottom = Math.min(hi, last + pad + 1)
   return { left, top, width: right - left, height: bottom - top, blank: false }
+}
+// Stack only the referenced regions. In particular the space between a table
+// and its second child contains another answer and must not enter its crop.
+export async function compositeCrop(regions) {
+  const inputs = []
+  let width = 0,
+    height = 0
+  for (const { image, rect } of regions) {
+    const { width: w, height: h } = await image.metadata()
+    const left = Math.max(0, Math.floor(rect.x * w))
+    const top = Math.max(0, Math.floor(rect.y * h))
+    const right = Math.min(w, Math.ceil((rect.x + rect.w) * w))
+    const bottom = Math.min(h, Math.ceil((rect.y + rect.h) * h))
+    const input = await image
+      .clone()
+      .extract({ left, top, width: right - left, height: bottom - top })
+      .png()
+      .toBuffer()
+    inputs.push({ input, left: 0, top: height })
+    width = Math.max(width, right - left)
+    height += bottom - top + 12
+  }
+  const buf = await sharp({ create: { width, height: height - 12, channels: 3, background: 'white' } })
+    .composite(inputs)
+    .png()
+    .toBuffer()
+  const { data, info } = await sharp(buf)
+    .resize({ width: 2400, height: 2400, fit: 'inside', withoutEnlargement: true })
+    .jpeg({ quality: 94 })
+    .toBuffer({ resolveWithObject: true })
+  return { crop: data, w: info.width, h: info.height }
 }

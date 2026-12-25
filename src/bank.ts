@@ -6,7 +6,7 @@ import {
   typesetQuestion,
 } from './questionLayout'
 import { api } from './Account'
-import { cropCanvas, imageOf } from './image'
+import { questionCanvas, imageOf } from './image'
 import { id, defaultOptions, type Page, type Item, type Reading, type Exam } from './model'
 
 export interface Entry {
@@ -45,8 +45,6 @@ export const loadBank = async () => {
   return entries
 }
 export async function saveEntries(items: Item[], report: (s: string) => void) {
-  let last = '',
-    img: HTMLImageElement | undefined
   const saved = new Map<string, string>()
   for (const [index, { exam, q }] of items.entries()) {
     const entryId = q.sourceId || q.ai?.id || q.id
@@ -54,7 +52,7 @@ export async function saveEntries(items: Item[], report: (s: string) => void) {
     if (
       q.ai?.saved &&
       nextPrompt === q.ai.prompt &&
-      !q.masks.length &&
+      !q.adjusted && !q.masks.length &&
       (['x', 'y', 'w', 'h'] as const).every((k) => q[k] === q.ai!.rect[k])
     ) {
       saved.set(q.id, entryId)
@@ -62,13 +60,9 @@ export async function saveEntries(items: Item[], report: (s: string) => void) {
     }
     report('正在收录错题 ' + (index + 1) + ' / ' + items.length)
     const page = exam.pages[q.page]
-    if (!img || page.url !== last) {
-      img = await imageOf(page.url)
-      last = page.url
-    }
     // Apply the user's erasures before storing. Never upload the entire page
     // in place of a selection. Bound memory and stay below a D1 row limit.
-    let canvas = cropCanvas(img, q, exam.settings?.clean ?? true)
+    let canvas = await questionCanvas(exam.pages, q, exam.settings?.clean ?? true)
     let picture = canvas.toDataURL('image/jpeg', 0.94).split(',')[1]
     while (picture.length > 820000) {
       const temp = document.createElement('canvas')
@@ -81,6 +75,7 @@ export async function saveEntries(items: Item[], report: (s: string) => void) {
     await api('mistakes/' + entryId, 'PUT', {
       sourceId: exam.id,
       scanDigest: page.scanDigest,
+      editedCrop: !!q.adjusted || q.masks.length > 0,
       sourceName: exam.name,
       subject: exam.subject,
       pageNo: q.page + 1,

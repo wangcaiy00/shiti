@@ -1523,6 +1523,35 @@ input {
     box-shadow: none;
   }
 
+  .board:not(.manual),
+  .board:not(.manual) .qbox {
+    touch-action: manipulation;
+    -webkit-touch-callout: none;
+  }
+  /* Keep the stamp under the finger for the second tap. */
+  .board .qbox b,
+  .board .qbox.focused b {
+    left: 1px;
+    top: -21px;
+    padding: 1px 5px;
+    border-radius: 7px;
+    font-size: 11px;
+    transform: none;
+    touch-action: manipulation;
+  }
+  .board .qbox.near-top b,
+  .board .qbox.focused.near-top b {
+    top: 1px;
+  }
+  .board .qbox b::after {
+    content: '';
+    position: absolute;
+    inset: -4px;
+  }
+  .workspace.review .question {
+    scroll-margin-top: calc(102px + env(safe-area-inset-top));
+  }
+
   /* Keep edge corner handles inside the flush viewport without clipping */
   .qbox .nw {
     left: -5px;

@@ -4,6 +4,7 @@ import {
   archiveCategory,
   id,
   normalizeSubject,
+  remapQuestion,
   type Exam,
   type Page,
   type PageMeta,
@@ -116,7 +117,7 @@ export function reorderExamPages(exam: Exam, from: number, to: number): Exam {
   order.forEach((oldIdx, idx) => newIndex.set(oldIdx, idx))
   const pages = order.map((oldIdx) => exam.pages[oldIdx])
   const questions = exam.questions
-    .map((q) => ({ ...q, page: newIndex.get(q.page) ?? q.page }))
+    .map((q) => remapQuestion(q, newIndex))
     .sort((a, b) => a.page - b.page || a.y - b.y || a.x - b.x)
   const failures: Record<number, string> = {}
   if (exam.scan?.failures) {
@@ -165,10 +166,10 @@ export function splitExamPages(
   })
   const remQuestions = exam.questions
     .filter((q) => remMap.has(q.page))
-    .map((q) => ({ ...q, page: remMap.get(q.page)! }))
+    .map((q) => remapQuestion(q, remMap))
   const extQuestions = exam.questions
     .filter((q) => extMap.has(q.page))
-    .map((q) => ({ ...q, page: extMap.get(q.page)! }))
+    .map((q) => remapQuestion(q, extMap))
   const now = Date.now()
   const title =
     newTitle?.trim() ||
@@ -215,7 +216,8 @@ export function mergeExams(list: Exam[]): Exam {
   for (const e of ordered) {
     for(const [page,msg] of Object.entries(e.scan?.failures||{}))failures[offset+Number(page)]=msg
     pages.push(...e.pages)
-    for (const q of e.questions) questions.push({ ...q, page: q.page + offset })
+    const shifted = new Map(e.pages.map((_, i) => [i, i + offset]))
+    for (const q of e.questions) questions.push(remapQuestion(q, shifted))
     offset += e.pages.length
   }
   const base = ordered[0]

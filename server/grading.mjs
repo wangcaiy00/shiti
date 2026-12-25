@@ -1,3 +1,5 @@
+import { compositeCrop } from './crop.mjs'
+import { locatePageEdges, organize, toRect, validBox, withMaterial } from './structure.mjs'
 import { moneyConversion, normalizePromptSlot, splitResponse } from '../src/responseSlots.mjs'
 import {
   structured,
@@ -8,6 +10,7 @@ import {
 } from './vision.mjs'
 import { requireThat as check } from './deepseek.mjs'
 import {
+  unrotateBox,
   preparePageForScan,
   recognizePageSpans,
   alignQuestionBoxes,
@@ -277,18 +280,24 @@ export function answersEquivalent(student, answer) {
 
 function readPage(result) {
   const subject = field(result.subject, 20, true)
-  valid(Array.isArray(result.items) && result.items.length > 0 && result.items.length <= 60)
-  const items = result.items.map((i) => {
+  valid(Array.isArray(result.items) && result.items.length <= 60)
+  const { items: rows, materials } = organize(result)
+  valid(rows.length || materials.length)
+  const items = rows.map((i) => {
+    valid(validBox(i?.box))
+    // A partial answer may have no prompt/solution yet. It is never scored
+    // until the matching page supplies the missing context.
+    if (i.flow) {
+      i.mark ??= 'none'
+      i.confidence ??= 0
+      i.diagram ??= false
+      i.student ??= ''
+      i.reason ??= ''
+      i.answer ??= ''
+      i.explanation ??= ''
+    }
     valid(
-      Array.isArray(i.box) &&
-        i.box.length === 4 &&
-        i.box.every((x) => Number.isFinite(x) && x >= 0 && x <= 1000),
-    )
-    const [l, t, r, b] = i.box
-    valid(
-      r - l >= 20 &&
-        b - t >= 8 &&
-        ['cross', 'tick', 'none', 'unclear'].includes(i.mark) &&
+      ['cross', 'tick', 'none', 'unclear'].includes(i.mark) &&
         Number.isFinite(i.confidence) &&
         i.confidence >= 0 &&
         i.confidence <= 1 &&
@@ -296,13 +305,17 @@ function readPage(result) {
     )
     return {
       box: i.box,
-      sourceNumber: /^[1-9]\d{0,2}$/.test(String(i.sourceNumber)) ? String(i.sourceNumber) : undefined,
+      sourceNumber: i.sourceNumber,
+      parentNumber: i.parentNumber,
+      material: i.material,
+      flow: i.flow,
+      answerBox: validBox(i.answerBox) ? i.answerBox : undefined,
       mark: i.mark,
       confidence: i.confidence,
       diagram: i.diagram,
-      prompt: field(i.prompt, 3000, true),
+      prompt: field(i.prompt || (i.flow === 'previous' ? '接上页作答' : ''), 3000, true),
       student: field(i.student, 1800),
-      topic: field(i.topic, 80, true),
+      topic: field(i.topic || (i.flow ? '跨页题' : ''), 80, true),
       reason: field(i.reason, 300),
       answer: field(i.answer, 360),
       explanation: field(i.explanation, 500),
@@ -322,7 +335,7 @@ function readPage(result) {
       )
     }
   }
-  return { subject, items }
+  return { subject, items, materials }
 }
 
 function readRecheck(r) {
@@ -401,13 +414,25 @@ async function recheckQuestion(config, prepared, q, mode = 'graded') {
       .normalise({ lower: 2, upper: 98 })
       .sharpen({ sigma: 0.9 })
   }
-  const cropBuf = await pipe.jpeg({ quality: 95 }).toBuffer()
+  const cropBuf = q.material
+    ? (
+        await compositeCrop(
+          [q.material.box, q._levelBox].map((box) => ({
+            image: prepared.levelSharp,
+            rect: toRect(box),
+          })),
+        )
+      ).crop
+    : await pipe.jpeg({ quality: 95 }).toBuffer()
   const cropUrl = 'data:image/jpeg;base64,' + cropBuf.toString('base64')
   // Intentionally do NOT pass red-ink hints or initial mark guesses so the VLM inspects pixels without bias.
   return structured(
     config,
     mode === 'homework' ? homeworkRecheckInstructions : recheckInstructions,
-    { prompt: q.prompt },
+    {
+      prompt: q.prompt,
+      ...(q.material && { 说明: '上方是共用材料，下方才是本小题。结合材料，只核对下方小题。' }),
+    },
     readRecheck,
     cropUrl,
   )
@@ -438,12 +463,65 @@ export async function grade(config, image, { mode = 'graded' } = {}) {
     recognizePageSpans(prepared),
   ])
 
-  for(const q of page.items) q.originalReading = {
-    student:q.student, answer:q.answer, mark:q.mark, reason:q.reason, confidence:q.confidence,
-    studentCorrect:q._initialCorrect
-  }
+  locatePageEdges(page, spans)
+  for (const q of page.items)
+    q.originalReading = {
+      student: q.student,
+      answer: q.answer,
+      mark: q.mark,
+      reason: q.reason,
+      confidence: q.confidence,
+      studentCorrect: q._initialCorrect,
+    }
 
-  if (prepared) {
+  const originalBox = (box) =>
+    prepared ? unrotateBox(box, prepared.width, prepared.height, prepared.angleDeg) : box
+  for (const m of page.materials) m.rect = toRect(originalBox(m.box))
+  for (const q of page.items) {
+    if (q.answerBox) q.answerRect = toRect(originalBox(q.answerBox))
+    if (q.material) q.diagram = true
+  }
+  if (spans?.length) {
+    page.items.forEach((q, i) => {
+      const [l, t, r, b] = q.box
+      const lines = spans.filter((s) => s.l < r && s.r > l && s.b >= t - 85 && s.t < b)
+      const inside = lines.filter((s) => (s.t + s.b) / 2 >= t && (s.t + s.b) / 2 <= b)
+      const lineRect = (s) => toRect(originalBox([s.l, s.t, s.r, s.b]))
+      const body = cleanCompare(q.prompt)
+      const stem = inside.find(
+        (s) => body.length >= 3 && cleanCompare(s.text).includes(body.slice(0, 12)),
+      )
+      if (stem) q.stemRect = lineRect(stem)
+      const answer = inside.find(
+        (s) => s !== stem && q.student && cleanCompare(s.text) === cleanCompare(q.student),
+      )
+      if (answer && !q.answerRect) q.answerRect = lineRect(answer)
+      if (q.flow === 'previous') {
+        const heading = lines.find((s) => s.t < t && /[接承续]上页|继续作答/.test(s.text))
+        if (heading)
+          q.box = [Math.min(l, heading.l), Math.max(0, heading.t - 5), Math.max(r, heading.r), b]
+      }
+      // A separated "6. 72 ÷ 9" is sometimes transcribed as "6.72 ÷ 9".
+      // Require a numbered sequence AND matching printed line. A genuinely
+      // numbered decimal has another prefix in that line and must survive.
+      const prefix = q.sourceNumber + '.'
+      const prompt = q.prompt.normalize('NFKC').replace(/\s/g, '')
+      if (q.diagram || !/^\d+$/.test(q.sourceNumber) || !prompt.startsWith(prefix)) return
+      const expression = prompt.slice(prefix.length)
+      if (!/^\d/.test(expression) || arithmetic(expression) === undefined) return
+      const numbered = [-1, 1].some(
+        (d) => Number(page.items[i + d]?.sourceNumber) === Number(q.sourceNumber) + d,
+      )
+      if (
+        numbered &&
+        lines.some((s) => s.b > t && s.text.normalize('NFKC').replace(/\s/g, '') === prompt)
+      ) {
+        q.originalReading.prompt = q.prompt
+        q.prompt = expression
+      }
+    })
+  }
+  if (prepared && page.items.length) {
     const aligned = alignQuestionBoxes(
       page.items,
       spans,
@@ -452,10 +530,44 @@ export async function grade(config, image, { mode = 'graded' } = {}) {
       prepared.angleDeg,
     )
     page.items.forEach((q, i) => {
-      q.box = aligned[i].box
+      // Anchor by the child text, never by the shared stem. Diagram OCR can
+      // otherwise expand through whitespace into an unrelated sibling.
+      const [l, t, r, b] = q.box
+      const [x, y, z, w] = aligned[i].levelBox
+      const constrained = q.material || q.flow
+      q._levelBox = constrained
+        ? [
+            Math.min(l, x),
+            Math.max(t - 12, Math.min(t, y)),
+            Math.max(r, z),
+            Math.min(b + 16, Math.max(b, w)),
+          ]
+        : aligned[i].levelBox
+      if (q.answerBox) {
+        const [u, v, s, d] = q.answerBox
+        // A separately detected answer area may extend below the printed line.
+        if (
+          v <= b + 40 &&
+          d >= t &&
+          u < r &&
+          s > l &&
+          !page.items.some(
+            (other) =>
+              other !== q &&
+              other.box[1] >= b &&
+              other.box[1] < d &&
+              other.box[0] < s &&
+              other.box[2] > u,
+          )
+        ) {
+          const [x1, y1, x2, y2] = q._levelBox
+          q._levelBox = [Math.min(u, x1), Math.min(v, y1), Math.max(s, x2), Math.max(d, y2)]
+        }
+      }
+      q.box = originalBox(q._levelBox)
       q.grounded = aligned[i].grounded
-      q._levelBox = aligned[i].levelBox
-      q._redInfo = inspectBoxRedInk(aligned[i].levelBox, prepared.redComps)
+      q._redInfo = inspectBoxRedInk(q._levelBox, prepared.redComps)
+      withMaterial(q, q.material)
     })
 
     const initialHasMarks = page.items.some((q) => ['cross', 'tick'].includes(q.mark))
@@ -466,13 +578,15 @@ export async function grade(config, image, { mode = 'graded' } = {}) {
     // just like homework mode so diagram/table/wrong questions are properly verified!
     const candidates = []
     for (const q of page.items) {
+      if (q.flow) continue
       const eq = answersEquivalent(q.student, q.answer)
       const answersDiffer =
         eq === false ||
         (q.student && q.answer && eq === null && cleanCompare(q.student) !== cleanCompare(q.answer))
       let priority = 0
       if (homework || !initialHasMarks) {
-        const simpleArith = (arithmetic(q.prompt) !== undefined || evaluateExpression(q.prompt)) && !q.diagram
+        const simpleArith =
+          (arithmetic(q.prompt) !== undefined || evaluateExpression(q.prompt)) && !q.diagram
         if (q.diagram) priority = 4
         else if (q._initialCorrect === false || answersDiffer || q.reason) priority = 4
         else if (q._initialCorrect === null || q.confidence < 0.9) priority = 3
@@ -514,7 +628,8 @@ export async function grade(config, image, { mode = 'graded' } = {}) {
         if (audit.answer) q.answer = audit.answer
         if (audit.explanation) q.explanation = audit.explanation
         q.reason =
-          (mark === 'tick' || (homework && audit.studentCorrect === true)) && audit.studentCorrect === true
+          (mark === 'tick' || (homework && audit.studentCorrect === true)) &&
+          audit.studentCorrect === true
             ? ''
             : audit.reason
         q.confidence = audit.confidence
@@ -525,8 +640,19 @@ export async function grade(config, image, { mode = 'graded' } = {}) {
     })
   }
 
+  for (const q of page.items) {
+    if (!prepared) withMaterial(q, q.material)
+    delete q.material
+    delete q.answerBox
+  }
+  return decidePage(config, page, mode)
+}
+
+async function decidePage(config, page, mode) {
+  const homework = mode === 'homework'
   const pending = []
   for (const q of page.items) {
+    if (q.flow) continue
     const split = !q.diagram && !/判断|对错/.test(q.topic) && (!/[=＝]/.test(q.student)||['tick','cross'].includes(q.mark)) && splitResponse(q.prompt,q.student)
     if(split){
       q.originalReading.prompt=q.prompt
@@ -596,6 +722,15 @@ export async function grade(config, image, { mode = 'graded' } = {}) {
   for (const q of page.items) {
     q.verdict = 'review'
     q.basis = '信息不足，请核对原卷'
+    if (q.flow) {
+      q.basis = '疑似跨页题，需结合' + (q.flow === 'next' ? '下' : '上') + '页复核'
+      q.verified = false
+      q.reason = ''
+      delete q._initialCorrect
+      delete q._levelBox
+      delete q._redInfo
+      continue
+    }
 
     let studentMatch = null
     if (q.matches !== undefined) {
@@ -765,6 +900,81 @@ export async function grade(config, image, { mode = 'graded' } = {}) {
   }
   page.mode = mode
   return page
+}
+
+// One joint check per boundary, even when several children refer to the same
+// material on the preceding page. Returned answers stay separate.
+export async function gradeBoundary(config, plans, mode, crop) {
+  const inputs = plans.map(({ main, material, continuation }) => ({
+    题号: main.sourceNumber,
+    题干: main.prompt,
+    续页: continuation?.prompt,
+    材料: material?.text,
+  }))
+  const multiple = plans.length > 1
+  const audits = await structured(
+    config,
+    (mode === 'homework' ? homeworkRecheckInstructions : recheckInstructions) +
+      '图片按顺序拼接自相邻两页。先判断是否同一道题或该小问依赖的共用材料。' +
+      '在上述 JSON 另加 sameQuestion 布尔值和 prompt（合并完整印刷题干，不含作答、题号和换页提示）。不同题或线索不足返回 {"sameQuestion":false}。' +
+      '不要把共用表、说明或页码当作未答。' +
+      (multiple
+        ? '共用材料在最上方。按输入小问顺序分别独立判断，返回 {"results":[每小问的上述 JSON]}，不得合并或漏掉。'
+        : '一致时合并两部分作答，只判这一个小问。'),
+    multiple ? inputs : inputs[0],
+    (r) => {
+      const list = multiple ? r.results : [r]
+      valid(Array.isArray(list) && list.length === plans.length)
+      return list.map((row, i) =>
+        row?.sameQuestion === true
+          ? { ...readRecheck(row), prompt: field(row.prompt || plans[i].main.prompt, 5000, true) }
+          : null,
+      )
+    },
+    'data:image/jpeg;base64,' + crop.toString('base64'),
+  )
+  return Promise.all(plans.map((plan, i) => decideBoundary(config, mode, plan, audits[i])))
+}
+
+async function decideBoundary(config, mode, { main, material, continuation }, audit) {
+  if (!audit || audit.confidence < 0.8) return
+  const q = { ...main }
+  delete q.flow
+  if (material) withMaterial(q, material, -1)
+  if (continuation) {
+    q.sourceNumber ||= continuation.sourceNumber
+    q.parts = [...(q.parts || []), { role: 'continuation', delta: 1, rect: continuation.rect }]
+  }
+  const context =
+    main.parts?.some((p) => p.role === 'material') && main.prompt.includes('\n')
+      ? main.prompt.slice(0, main.prompt.lastIndexOf('\n'))
+      : ''
+  const merged =
+    context && !audit.prompt.includes(context) ? context + '\n' + audit.prompt : audit.prompt
+  Object.assign(q, audit, {
+    prompt: material ? q.prompt : merged.slice(0, 5000),
+    diagram: true,
+    _recheckedCorrect: audit.studentCorrect,
+    originalReading: {
+      student: audit.student,
+      answer: audit.answer,
+      mark: audit.mark,
+      reason: audit.reason,
+      confidence: audit.confidence,
+    },
+  })
+  await decidePage(config, { items: [q] }, mode)
+  if (audit.studentCorrect === null && !['tick', 'cross'].includes(audit.mark)) {
+    q.verdict = 'review'
+    q.basis = '跨页条件或作答不清，请核对两页'
+    q.verified = false
+  }
+  if (q.verdict !== 'review' && audit.answer) {
+    q.verified = true
+    q.solution = audit.answer
+    q.detail = audit.explanation
+  }
+  return q
 }
 
 export async function checkedVariants(config, questions, generate) {

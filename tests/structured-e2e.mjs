@@ -168,10 +168,55 @@ try {
   const visible = await el('.question.current').boundingBox()
   assert(visible.y >= 88 && visible.y < 610, JSON.stringify(visible))
   await tab(/查看原卷/).tap()
+  const touch = await p.context().newCDPSession(p)
+  const swipe = async (dx, y = 605, dy = 0) => {
+    const x = dx < 0 ? 280 : 110
+    const send = (type, fraction) => touch.send('Input.dispatchTouchEvent', {
+      type,
+      touchPoints: type === 'touchEnd' ? [] : [{x:x+dx*fraction,y:y+dy*fraction}],
+    })
+    await send('touchStart',0)
+    for (let step=1; step<=5; step++) {
+      await p.waitForTimeout(35)
+      await send('touchMove',step/5)
+    }
+    await p.waitForTimeout(80)
+    await send('touchEnd',1)
+    await p.waitForTimeout(100)
+  }
+  const onPage = async n => {
+    assert((await el('.page-chip[aria-current=page]').textContent()).includes('第 '+n+' 页'))
+    assert(await el('.board img[alt="原卷第 '+n+' 页"]').isVisible())
+  }
+  await swipe(130)
+  await onPage(1)
+  await swipe(-30)
+  await onPage(1)
+  await tap(box('5'))
+  await swipe(-145, (await box('5').boundingBox()).y+32)
+  await onPage(2)
+  await current('5')
+  await shot('phone-swiped')
+  await swipe(-135)
+  await onPage(2)
+  await swipe(140)
+  await onPage(1)
+  await current('5')
+  await el('.frame-toggle').tap()
+  await el('.board.manual').waitFor()
+  await swipe(-110, 550, 32)
+  await onPage(1)
+  assert.equal(await p.locator('.question').count(),6)
+  await tab(/分析/).tap()
+  await el('.question.current [title="移除选框"]').tap()
+  await tab(/查看原卷/).tap()
   await el('.page-chip:nth-child(2)').tap()
   await tap(box('5'))
   await current('5')
   await el('[title="放大"]').tap()
+  await byText('125%').waitFor()
+  await swipe(130)
+  await onPage(2)
   await p.evaluate(() => {
     window.scrollTo(0, 97)
     document.querySelector('.viewer').scrollTo(50, 0)
@@ -192,7 +237,6 @@ try {
   await current('5')
   await el('[title="缩小"]').tap()
   await p.evaluate(() => window.scrollTo(0, 0))
-  const touch = await p.context().newCDPSession(p)
   const dragTouch = async (loc, dy, hold = 0) => {
     const r = await loc.boundingBox()
     const x = r.x + r.width / 2,

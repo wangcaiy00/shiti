@@ -20,6 +20,7 @@ input {
 
 /* Desktop hides mobile-only pane switcher */
 .mobile-pane-tabs,
+.swipe-hint,
 .mobile-jump-card {
   display: none;
 }
@@ -1521,6 +1522,16 @@ input {
   .workspace.review .viewer .board {
     margin: 0;
     box-shadow: none;
+  }
+  .workspace.review .viewer .board.swipeable {
+    touch-action: pan-y pinch-zoom;
+  }
+  .swipe-hint {
+    display: inline;
+    flex: none;
+    margin-right: 5px;
+    color: #546681;
+    font-size: 12px;
   }
 
   .board:not(.manual),

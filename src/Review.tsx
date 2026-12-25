@@ -197,6 +197,7 @@ function Board({
   focus,
   select,
   analyze,
+  onSwipe,
   change,
   manual,
   setManual,
@@ -208,6 +209,7 @@ function Board({
   focus: string
   select: (s: string) => void
   analyze: (s: string) => void
+  onSwipe?: (page: number) => void
   change: (q: Question) => void
   manual: boolean
   setManual: (s: boolean) => void
@@ -218,15 +220,17 @@ function Board({
   const drag = useRef<Drag | null>(null)
   const source = exam.pages[page]
   const tap = useRef<{ pointer: number; id: string; x: number; y: number; time: number } | null>(null)
+  const swipe = useRef<typeof tap.current>(null)
   const last = useRef<{ id: string; time: number } | null>(null)
   const pendingAnalysis = useRef('')
   function cancel() {
     pendingAnalysis.current = ''
-    drag.current = tap.current = last.current = null
+    drag.current = tap.current = swipe.current = last.current = null
     setDraft(undefined)
   }
   function down(e: PointerEvent<HTMLDivElement>) {
     pendingAnalysis.current = ''
+    swipe.current = null
     if (!e.isPrimary || e.button !== 0) return cancel()
     const target = (e.target as HTMLElement).closest<HTMLElement>('[data-mode]')
     const mode = !readOnly && manual ? 'draw' : target?.dataset.mode
@@ -240,6 +244,10 @@ function Board({
         y: e.clientY,
         time: e.timeStamp,
       }
+      // Only the paper and question bodies can start a page turn. The handles
+      // and manual drawing mode keep their own pointer capture.
+      if (onSwipe && e.pointerType === 'touch' && phoneView() && (window.visualViewport?.scale ?? 1) <= 1)
+        swipe.current = tap.current
       // Let native scrolling and pinch zoom cancel a tap. Don't select on down.
       if (mode !== 'move' || readOnly || e.pointerType === 'touch') return
     } else {
@@ -279,6 +287,18 @@ function Board({
     }
   }
   function end(e: PointerEvent<HTMLDivElement>) {
+    const start = swipe.current
+    swipe.current = null
+    if (onSwipe && start?.pointer === e.pointerId && e.timeStamp - start.time < 700) {
+      const dx = e.clientX - start.x
+      const dy = e.clientY - start.y
+      if (Math.abs(dx) >= 50 && Math.abs(dx) > 1.6 * Math.abs(dy)) {
+        cancel()
+        const target = page + (dx < 0 ? 1 : -1)
+        if (target >= 0 && target < exam.pages.length) onSwipe(target)
+        return
+      }
+    }
     const t = tap.current
     tap.current = null
     if (
@@ -318,7 +338,7 @@ function Board({
   }
   return (
     <div
-      className={'board' + (manual ? ' manual' : '')}
+      className={'board' + (manual ? ' manual' : '') + (onSwipe ? ' swipeable' : '')}
       style={{ width: zoom + '%', aspectRatio: source.width + '/' + source.height }}
       onPointerDown={down}
       onPointerMove={move}
@@ -511,6 +531,17 @@ export function Review({
   const [mobilePane, setMobilePane] = useState<'list' | 'paper'>('paper')
   const view = useRef<HTMLDivElement>(null),
     prevPages = useRef(pages.length)
+  const activeChip = useRef<HTMLButtonElement>(null)
+  const canSwipe = pages.length > 1 && !manual && zoom <= 100
+  useLayoutEffect(() => {
+    const chip = activeChip.current
+    const strip = chip?.parentElement
+    if (!chip || !strip || !phoneView() || mobilePane !== 'paper') return
+    const bounds = strip.getBoundingClientRect()
+    const item = chip.getBoundingClientRect()
+    if (item.left < bounds.left) strip.scrollLeft += item.left - bounds.left
+    else if (item.right > bounds.right) strip.scrollLeft += item.right - bounds.right
+  }, [page, mobilePane, canSwipe])
   const paperPosition = useRef<
     { page: number; focus: string; y: number; top: number; left: number } | undefined
   >(undefined)
@@ -908,6 +939,8 @@ export function Review({
                     <button
                       key={i}
                       className={'page-chip' + (i === page ? ' active' : '')}
+                      ref={i === page ? activeChip : undefined}
+                      aria-current={i === page ? 'page' : undefined}
                       onClick={() => go(i)}
                     >
                       <img src={p.url} alt="" />
@@ -917,6 +950,7 @@ export function Review({
                   )
                 })}
               </div>
+              {canSwipe && <span className="swipe-hint">左右滑动翻页</span>}
               {!isChild && (
                 <div className="page-strip-ops">
                   <button
@@ -971,6 +1005,10 @@ export function Review({
                 setFocus(target)
               }}
               analyze={openAnalysis}
+              onSwipe={canSwipe ? (n) => {
+                go(n)
+                window.scrollTo({ top: 0, behavior: 'instant' })
+              } : undefined}
             />
           </div>
           {focus && qs.some((q) => q.id === focus && questionPages(q).includes(page)) && (

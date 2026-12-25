@@ -270,6 +270,8 @@ export function History({
     [quiz, setQuiz] = useState<Entry[]>()
   const [lesson, teach] = useState<Entry>()
   const [deleting, remove] = useState<Entry>()
+  const [openPics, setOpenPics] = useState<Record<string, boolean>>({})
+  const [openEvidence, setOpenEvidence] = useState<Record<string, boolean>>({})
   const [previewEntry, setPreviewEntry] = useState<{
     entry: (typeof rows)[number]
     hasSource: boolean
@@ -782,6 +784,13 @@ export function History({
                 if (key) seenKeys.add(key)
                 const checked = chosen.includes(r.id),
                   source = exams.find((e) => e.id === r.sourceId)
+                const defaultPicOpen = !r.prompt || !!r.ai?.diagram
+                const picOpen = openPics[r.id] ?? defaultPicOpen
+                const togglePic = () =>
+                  setOpenPics((prev) => ({ ...prev, [r.id]: !(prev[r.id] ?? defaultPicOpen) }))
+                const evOpen = Boolean(openEvidence[r.id])
+                const toggleEv = () =>
+                  setOpenEvidence((prev) => ({ ...prev, [r.id]: !prev[r.id] }))
                 return (
                 <article className={'note panel' + (checked ? ' selected' : '')} key={r.id}>
                   <div className="bar note-head">
@@ -818,9 +827,27 @@ export function History({
                       <Check />
                     </button>
                   </div>
-                  {r.prompt && <p title={r.prompt}>{r.prompt}</p>}
-                  <details className="source-picture" open={!r.prompt || !!r.ai?.diagram}>
-                    <summary>原题图片</summary>
+                  {r.prompt && (
+                    <p
+                      className={'note-prompt' + (picOpen ? ' is-open' : '')}
+                      title={picOpen ? '点击收起原题图片' : '点击展开原题图片'}
+                      onClick={() => {
+                        if (window.getSelection()?.toString()) return
+                        togglePic()
+                      }}
+                    >
+                      {r.prompt}
+                    </p>
+                  )}
+                  <details className="source-picture" open={picOpen}>
+                    <summary
+                      onClick={(e) => {
+                        e.preventDefault()
+                        togglePic()
+                      }}
+                    >
+                      原题图片
+                    </summary>
                     <button
                       type="button"
                       className="note-crop"
@@ -832,7 +859,14 @@ export function History({
                     </button>
                   </details>
                   {(r.ai || !!r.events?.length) && (
-                    <div className="evidence">
+                    <div
+                      className={'evidence is-clickable' + (evOpen ? ' is-open' : '')}
+                      onClick={(e) => {
+                        if ((e.target as HTMLElement).closest('a, button')) return
+                        if (window.getSelection()?.toString()) return
+                        toggleEv()
+                      }}
+                    >
                       {r.ai && (
                         <div className="evidence-brief">
                           <b>{r.ai.topic}</b> · {r.ai.basis}
@@ -844,8 +878,14 @@ export function History({
                           )}
                         </div>
                       )}
-                      <details>
-                        <summary>
+                      <details open={evOpen}>
+                        <summary
+                          onClick={(e) => {
+                            e.preventDefault()
+                            e.stopPropagation()
+                            toggleEv()
+                          }}
+                        >
                           解析与记录 · 错 {r.stats?.errors || 0} 次 · 练对 {r.stats?.wins || 0} 次
                         </summary>
                         {r.ai && (

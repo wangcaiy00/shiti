@@ -258,12 +258,33 @@ try {
   assert.match(hwState, /对\s*1.*错\s*1/)
   assert.equal(await page.getByText('存入错题本').count(), 0)
 
-  // Mobile History check
+  // Mobile History check: compact checkbox, compact top buttons, tap question -> toggle pic, tap evidence -> toggle analysis
   await page.setViewportSize({ width: 402, height: 874 })
   await page.locator('.review-head .back').click()
   await page.locator('header nav a').filter({ hasText: '错题本' }).click()
   await page.locator('.history .note').first().waitFor()
   await checkNoOverflow('child-history-mobile')
+  const toggleBox = await page.locator('.history .note .toggle').first().boundingBox()
+  assert(toggleBox && toggleBox.width <= 24 && toggleBox.height <= 24, `toggle too large: ${JSON.stringify(toggleBox)}`)
+  const autoGenBox = await page.locator('.history .compact-actions .split-cta .primary').first().boundingBox()
+  assert(autoGenBox && autoGenBox.height <= 36, `top CTA too tall: ${JSON.stringify(autoGenBox)}`)
+  const statusBtnBox = await page.locator('.history .compact-status button').first().boundingBox()
+  assert(statusBtnBox && statusBtnBox.height <= 30, `status tab too tall: ${JSON.stringify(statusBtnBox)}`)
+  // Click question text -> toggles screenshot open/close
+  const picDetails = page.locator('.history .note .source-picture').first()
+  const wasPicOpen = await picDetails.evaluate((el) => el.hasAttribute('open'))
+  await page.locator('.history .note > p.note-prompt').first().click()
+  assert.equal(await picDetails.evaluate((el) => el.hasAttribute('open')), !wasPicOpen)
+  await page.locator('.history .note > p.note-prompt').first().click()
+  assert.equal(await picDetails.evaluate((el) => el.hasAttribute('open')), wasPicOpen)
+  // Click evidence brief (anywhere on evidence box) -> toggles analysis details open/close
+  const evDetails = page.locator('.history .note .evidence details').first()
+  assert.equal(await evDetails.evaluate((el) => el.hasAttribute('open')), false)
+  await page.locator('.history .note .evidence-brief').first().click()
+  assert.equal(await evDetails.evaluate((el) => el.hasAttribute('open')), true)
+  await page.screenshot({ path: 'scratch/child-history-mobile.png' })
+  await page.locator('.history .note .evidence-brief').first().click()
+  assert.equal(await evDetails.evaluate((el) => el.hasAttribute('open')), false)
   await page.setViewportSize({ width: 1280, height: 820 })
   await logout()
 

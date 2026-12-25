@@ -25,9 +25,13 @@
   .history .source-picture{margin:4px 0}
   .history .source-picture summary,.history .evidence summary{cursor:pointer;color:#3962a0;font-size:13px}
   .history .source-picture .note-crop{width:100%;margin-top:6px}
-  .history .note > p{font-size:16px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--ink);margin:7px 0}
+  .history .note > p{font-size:15.5px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--ink);margin:7px 0}
+  .history .note > p.note-prompt{cursor:pointer;transition:background-color .15s}
+  .history .note > p.note-prompt:hover{background:#edf3fc}
   .history .note[open],.history .note:has(details[open])>p{display:block;max-height:none;-webkit-line-clamp:unset}
   .history .note .evidence{margin:0;padding:6px 9px;font-size:13px;line-height:1.55}
+  .history .note .evidence.is-clickable{cursor:pointer;transition:background-color .15s}
+  .history .note .evidence.is-clickable:hover{background:#edf3fc}
   .history .note .evidence details:not([open]){margin:2px 0}
   .history .note{min-width:0}
   .history :is(.compact-filter-bar,.compact-filter-left,.compact-filter-right){flex-wrap:wrap}
@@ -156,13 +160,29 @@
   .history .compact-filter-right .compact-search{width:auto;grid-column:1 / -1}
   .history .compact-filter-right .compact-select{width:100%;max-width:none}
   .history .compact-filter-right .compact-search input{min-width:0;width:100%}
-  .history .compact-top{position:relative}
-  .history .compact-actions .upload-ghost{position:absolute;top:0;right:0;min-height:36px;height:36px;padding:0 10px;border-radius:10px;border:1px solid #dce4f0;background:#fff;font-size:12.5px}
-  .history .mobile-filter-toggle{display:inline-flex;align-items:center;gap:4px;min-height:38px;padding:0 10px;border-radius:10px;border:1px solid #d5e0f0;background:#fff;color:#3f5578;font-size:13px;font-weight:500;white-space:nowrap;flex-shrink:0}
+  .history .compact-top{position:relative;gap:7px;margin-bottom:8px}
+  .history .compact-left{gap:6px}
+  .history .compact-left h1{font-size:18px}
+  .history .seg-tab{height:34px;font-size:13.5px;padding:0 8px 4px}
+  .history .compact-actions{gap:6px}
+  .history .compact-actions > button{height:34px;min-height:34px;padding:0 9px;font-size:12.5px;border-radius:9px;gap:4px}
+  .history .compact-actions > button svg{width:14px;height:14px}
+  .history .compact-actions .upload-ghost{position:absolute;top:0;right:0;min-height:30px;height:30px;padding:0 8px;border-radius:8px;border:1px solid #dce4f0;background:#fff;font-size:12px}
+  .history .compact-actions .split-cta{height:34px;border-radius:9px}
+  .history .compact-actions .split-cta select{height:34px;min-height:34px;flex:0 0 64px;padding:0 4px 0 8px;font-size:12.5px !important}
+  .history .compact-actions .split-cta .primary{height:34px;min-height:34px;font-size:12.5px;padding:0 8px;gap:4px}
+  .history .compact-actions .split-cta .primary svg{width:14px;height:14px}
+  .history .compact-filter-bar{padding:5px 8px;gap:6px;margin-bottom:8px;border-radius:10px}
+  .history .compact-filter-left{gap:8px}
+  .history .compact-filter-left .selection label{font-size:12.5px;gap:5px}
+  .history .compact-filter-left .selection input[type='checkbox']{width:15px;height:15px}
+  .history .compact-status{padding:2px;border-radius:8px}
+  .history .compact-status button{height:28px;min-height:28px;font-size:12.5px;padding:0 6px;border-radius:6px}
+  .history .mobile-filter-toggle{display:inline-flex;align-items:center;gap:4px;height:30px;min-height:30px;padding:0 8px;border-radius:8px;border:1px solid #d5e0f0;background:#fff;color:#3f5578;font-size:12.5px;font-weight:500;white-space:nowrap;flex-shrink:0}
   .history .mobile-filter-toggle.active{border-color:#9fc0ff;background:#eef4ff;color:var(--blue)}
   .history .filtered-count{display:none}
   .history .active-filter-chips{display:flex;flex-wrap:wrap;gap:6px;margin:-4px 0 8px}
-  .history .filter-chip{display:inline-flex;align-items:center;gap:5px;min-height:32px;padding:0 10px;border-radius:999px;background:#eef4ff;color:#2357c9;border:1px solid #c9ddff;font-size:12.5px}
+  .history .filter-chip{display:inline-flex;align-items:center;gap:5px;min-height:30px;padding:0 9px;border-radius:999px;background:#eef4ff;color:#2357c9;border:1px solid #c9ddff;font-size:12px}
   .generate .toolbar:has(.fit-view){display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;min-height:42px;padding:5px 8px}
   .generate .preview-meta{font-size:11.5px;width:100%;text-align:center}
   .generate .fit-view button{padding:5px 8px;min-height:36px}
@@ -171,11 +191,14 @@
   .history .compact-search{min-width:110px}
   .history .compact-filter-right>*{min-width:0}
   .history .compact-select{max-width:none}
+  .history .note{padding:11px 12px}
   .history .note .entry-actions{flex-wrap:wrap;gap:6px}
-  .history .note .entry-actions .pill{padding:0 10px;min-height:40px}
-  .history .note .entry-actions .icon{min-width:40px;height:40px;margin-left:auto;border:1px solid #f4d3d3;border-radius:9px;background:#fff8f8}
-  .history .note .open-source{min-height:36px;padding:0 8px}
-  .history .note .toggle{width:36px;height:36px}
+  .history .note .entry-actions .pill{padding:0 10px;min-height:34px;height:34px;font-size:12.5px}
+  .history .note .entry-actions .icon{min-width:34px;height:34px;margin-left:auto;border:1px solid #f4d3d3;border-radius:8px;background:#fff8f8}
+  .history .note .open-source{min-height:28px;padding:0 6px;font-size:12.5px}
+  .history .note .toggle{width:22px;height:22px;border-radius:6px;position:relative}
+  .history .note .toggle::after{content:'';position:absolute;inset:-7px}
+  .history .note .toggle svg{width:13px;height:13px}
   .compact-left .seg-tabs{overflow-x:auto;max-width:100%}
   .modal-body .actions.end button{min-width:0;white-space:normal;min-height:44px}
   .modal-body .modal-footer button{min-height:44px;padding:0 12px}

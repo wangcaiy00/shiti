@@ -75,6 +75,7 @@ export interface Reading {
   rect: Rect
 }
 export interface Question extends Rect {
+  figure?: import('./diagramVariants').QuestionFigure
   parts?: QuestionPart[]
   adjusted?: boolean
   sourceNumber?: string

@@ -93,7 +93,7 @@ export async function compose(items: Item[], opt: Options, cancelled: () => bool
       const typeset = printableText(item, opt)
       let crop: HTMLCanvasElement
       if (typeset) {
-        crop = typesetQuestion(q.text!, w - 2 * pad, label, kind)
+        crop = typesetQuestion(q.text!, w - 2 * pad, label, kind, q.figure)
       } else {
         crop = await questionCanvas(exam.pages, q, opt.clean)
       }

@@ -1,3 +1,6 @@
+import { drawFigure } from './figures.ts'
+import type { QuestionFigure } from './diagramVariants'
+import { drawingNames } from './paperTypes.ts'
 import {expressionSlot} from './responseSlots.mjs'
 import type { Item, Options, Question } from './model'
 
@@ -159,7 +162,7 @@ const boolValue = (s?: string) => {
   return /^[√✓✔对正确t×✕✖x错错误f]$/.test(t) || /^(?:对|错|正确|错误|true|false)$/.test(t)
 }
 
-export function classifyQuestion(q: Pick<Question, 'text' | 'answer' | 'ai'>, subject = ''): QuestionKind {
+export function classifyQuestion(q: Pick<Question, 'text' | 'answer' | 'ai' | 'figure'>, subject = ''): QuestionKind {
   const raw = (q.text || '').trim()
   if (!raw) return 'other'
   const parsed = parseQuestion(raw)
@@ -202,6 +205,8 @@ export function classifyQuestion(q: Pick<Question, 'text' | 'answer' | 'ai'>, su
     return 'fill'
   }
 
+  // A generated diagram with no answer blank is an operation/solution task, not a true/false statement.
+  if (q.figure || /^在.*(?:画|标出|连线)/.test(stem) || /^将图中/.test(stem)) return 'solve'
   // 5. Declarative statement without question mark or blanks -> Judge (判断题)
   const hasQuestionMark = /[?？]/.test(stem)
   const isPromptImperative =
@@ -407,6 +412,7 @@ export function typesetQuestion(
   width: number,
   label?: string,
   kind?: QuestionKind,
+  figure?: QuestionFigure,
 ) {
   const q = parseQuestion(raw)
   const isJudge = kind === 'judge' && !q.choices.length
@@ -517,6 +523,14 @@ export function typesetQuestion(
   for (const row of lines(q.after, bodyWidth)) {
     print(row, left, top + 49)
     top += lineHeight
+  }
+  if (figure) {
+    if(!Number.isFinite(figure.height)||figure.height<50||figure.height>1600||!Array.isArray(figure.items)||!figure.items.length||figure.items.length>180||figure.items.some(item=>!item||!Object.hasOwn(drawingNames,item.icon)||!Array.isArray(item.box)||item.box.length!==4||item.box.some(v=>!Number.isFinite(v)||v<0||v>1000.01)||item.box[0]>=item.box[2]||item.box[1]>=item.box[3]||(item.text!==undefined&&(typeof item.text!=='string'||item.text.length>120))||(item.paths!==undefined&&(!Array.isArray(item.paths)||item.paths.length>100||item.paths.some(p=>!Array.isArray(p)||p.length<4||p.length>400||p.length%2||p.some(v=>!Number.isFinite(v)||v<0||v>1000.01)))))) throw new Error('题图组件数据无效，请重新生成。')
+    const diagramTop = top + 14
+    const diagramWidth = Math.min(bodyWidth - 24, 1250)
+    const diagramHeight = diagramWidth * figure.height / 1000
+    commands.push(() => drawFigure(ctx, figure.items, left + (bodyWidth - diagramWidth) / 2, diagramTop, diagramWidth, diagramHeight, 44, true))
+    top += diagramHeight + 35
   }
   c.height = Math.max(80, top + 9)
   if (c.height > 16000) throw new Error('单题过长，请拆分题目后组卷。')

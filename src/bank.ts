@@ -1,3 +1,4 @@
+import type { QuestionFigure } from './diagramVariants'
 import { normalizePromptSlot, splitResponse } from './responseSlots.mjs'
 import {
   classifyQuestion,
@@ -30,6 +31,7 @@ export interface Entry {
 export interface Exercise {
   prompt: string
   answer: string
+  figure?: QuestionFigure
 }
 export const imageUrl = (row: Entry) => '/api/mistakes/' + row.id + '/image'
 export const loadBank = async () => {
@@ -92,8 +94,8 @@ export async function saveEntries(items: Item[], report: (s: string) => void) {
 export const archive = (ids: string[], archived: boolean) =>
   api<{ changed: number }>('mistakes', 'PATCH', { ids, archived })
 
-export function textPage(prompt: string): Page {
-  const c = typesetQuestion(prompt, 1420)
+export function textPage(prompt: string, figure?: QuestionFigure): Page {
+  const c = typesetQuestion(prompt, 1420, undefined, undefined, figure)
   if (c.height > 2400) throw new Error('题干过长，请缩短题目或减少空行。')
   return { url: c.toDataURL('image/jpeg', 0.96), width: c.width, height: c.height }
 }
@@ -131,14 +133,14 @@ export async function practice(
   } else {
     const pairs = rows.map((row, idx) => ({ row, variant: variants[idx] }))
     const sorted = sortItemsBySection(pairs, (p) =>
-      classifyQuestion({ text: p.variant.prompt, answer: p.variant.answer }, p.row.subject),
+      classifyQuestion({ text: p.variant.prompt, answer: p.variant.answer, figure: p.variant.figure }, p.row.subject),
     )
     finalRows = sorted.map((p) => p.row)
     finalVariants = sorted.map((p) => p.variant)
   }
   const pages: Page[] = []
   for (const [i, r] of finalRows.entries()) {
-    if (finalVariants) pages.push(textPage(finalVariants[i].prompt))
+    if (finalVariants) pages.push(textPage(finalVariants[i].prompt, finalVariants[i].figure))
     else if (r.ai && !r.ai.diagram && r.prompt) pages.push(textPage(r.prompt))
     else {
       const img = await imageOf(imageUrl(r))
@@ -187,6 +189,7 @@ export async function practice(
       selected: true,
       masks: [],
       text: finalVariants?.[i].prompt || r.prompt,
+      figure: finalVariants?.[i].figure,
       answer: finalVariants
         ? finalVariants[i].answer
         : r.ai?.verified

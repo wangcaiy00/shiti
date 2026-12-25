@@ -104,4 +104,5 @@ export const drawingNames: Record<string, string> = {
   clock: '钟面',
   label: '标注',
   lines: '线条',
+  banknote:'货币示意', coin:'硬币示意', fractionCircle:'分数圆', pear:'梨', orange:'橘子', banana:'香蕉', watermelon:'西瓜', strawberry:'草莓', dog:'小狗', butterfly:'蝴蝶', panda:'熊猫', flower:'花', pencil:'铅笔', eraser:'橡皮', ruler:'直尺', book:'书', backpack:'书包', pencilcase:'文具盒', cup:'杯子', umbrella:'雨伞', car:'汽车', bus:'公交车', train:'火车', bike:'自行车', plane:'飞机', boat:'船', ball:'球', sun:'太阳', cloud:'云', snow:'雪花', shirt:'上衣', shoe:'鞋', person:'人物', music:'音符', football:'足球', basketball:'篮球', rope:'跳绳', chicken:'鸡', duck:'鸭', grapes:'葡萄', carrot:'胡萝卜', tomato:'番茄', table:'桌子', chair:'椅子', bottle:'瓶子', hat:'帽子', moon:'月亮', cone:'圆锥',
 }

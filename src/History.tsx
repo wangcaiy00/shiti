@@ -19,7 +19,7 @@ import {
 } from 'lucide-react'
 import { api, useAccount } from './Account'
 import { ImageLightbox, Popup, more } from './common'
-import { archive, imageUrl, loadBank, practice, saveEntries, type Entry, type Exercise } from './bank'
+import { archive, imageUrl, loadBank, practice, saveEntries, textPage, type Entry, type Exercise } from './bank'
 import {expressionSlot} from './responseSlots.mjs'
 import {linkEntries} from './sourceLinks'
 import { dateOf, subjects, type Exam } from './model'
@@ -27,6 +27,7 @@ import { Lesson } from './Lesson'
 import { Transcribe } from './transcribe'
 import { recommend } from './revisit'
 import { variation } from './variants'
+import { diagramVariation, createFigureVariant, figureCatalog, type FigureKind } from './diagramVariants'
 import { questionKey } from './questionLayout'
 
 export interface HistoryViewState {
@@ -53,9 +54,18 @@ const PERIODS: Array<[Period, string]> = [
   ['custom', '自定义'],
 ]
 
-function tryLocal(row: Entry) {
+function visualRow(row: Entry) {
+  return !!row.ai?.diagram || /看图|如图|点子图|方格纸|左图|右图|钟面|统计图|展开图|数轴|计数器|量角器|刻度尺/.test(row.prompt)
+}
+function generateLocal(row: Entry): Exercise {
+  const visual = diagramVariation(row.prompt, row.ai?.topic, row.subject, visualRow(row))
+  if (visual) return visual
+  if (visualRow(row)) throw new Error('暂无法安全重建这道图题，请手动编写完整的变式题。')
+  return variation(row.prompt)
+}
+function tryLocal(row: Entry): Exercise {
   try {
-    return variation(row.prompt)
+    return generateLocal(row)
   } catch {
     return { prompt: '', answer: '' }
   }
@@ -68,7 +78,8 @@ function Mini({ rows, close, build }: { rows: Entry[]; close: () => void; build:
   const [draft, setDraft] = useState(() => rows.map(tryLocal))
   const [error, setError] = useState(''),
     [busy, setBusy] = useState(false)
-  const [mode, setMode] = useState('本地变式')
+  const [mode, setMode] = useState(draft.some(item=>item.figure) ? '题图组件变式 · 数据与答案同步生成' : '本地变式')
+  const figures = useMemo(() => draft.map(item => item.figure ? textPage(item.prompt, item.figure).url : ''), [draft])
   const [previewImg, setPreviewImg] = useState<{ src: string; title: string }>()
   useEffect(() => {
     if (automatic) generate()
@@ -85,11 +96,17 @@ function Mini({ rows, close, build }: { rows: Entry[]; close: () => void; build:
     setBusy(true)
     setError('')
     try {
-      const result = await api<{ items: Exercise[] }>('ai/variations', 'POST', {
-        questions: rows.map(({ subject, prompt }) => ({ subject, prompt })),
-      })
-      setDraft(result.items.map(item=>{const slot=expressionSlot(item.prompt);return slot?.conversion&&!slot.value?{...item,prompt:slot.empty}:item}))
-      setMode(automatic ? '模型变式 · 已二次核验答案' : 'DeepSeek 变式')
+      const next = rows.map((r, i) => visualRow(r) ? tryLocal(r) : draft[i])
+      const textual = rows.map((r,i)=>({r,i})).filter(({r})=>!visualRow(r))
+      if (textual.length) {
+        const result = await api<{ items: Exercise[] }>('ai/variations', 'POST', {
+          questions: textual.map(({r:{subject,prompt}}) => ({subject,prompt})),
+        })
+        result.items.forEach((item,k)=>{ const slot=expressionSlot(item.prompt); next[textual[k].i]=slot?.conversion&&!slot.value?{...item,prompt:slot.empty}:item })
+      }
+      setDraft(next)
+      setMode(next.some(x=>x.figure) ? '题图组件变式 · 数据与答案同步生成' : automatic ? '模型变式 · 已二次核验答案' : 'DeepSeek 变式')
+      if(next.some(x=>!x.prompt))setError('部分图题尚无匹配的组件，未生成缺少图形的题目。请手工补充完整的题干。')
     } catch (e) {
       setError((e as Error).message)
     } finally {
@@ -105,7 +122,7 @@ function Mini({ rows, close, build }: { rows: Entry[]; close: () => void; build:
             ? '仅发送题干和学科至已配置的模型。'
             : ai
               ? '点击 DeepSeek 改编会发送已选题目的文字与学科。'
-              : '未配置 DeepSeek，使用本地规则生成计算、填空或选项变式。'}
+              : '未配置 DeepSeek，使用本地规则及绘图组件生成变式。'}
           参考答案默认不打印。
         </p>
         {busy && (
@@ -125,7 +142,7 @@ function Mini({ rows, close, build }: { rows: Entry[]; close: () => void; build:
                 disabled={busy}
                 onClick={() => {
                   try {
-                    replace(i, variation(r.prompt))
+                    replace(i, generateLocal(r))
                     setError('')
                   } catch (e) {
                     setError((e as Error).message)
@@ -136,6 +153,19 @@ function Mini({ rows, close, build }: { rows: Entry[]; close: () => void; build:
                 换一道
               </button>
             </div>
+            {visualRow(r) && <label style={{display:'flex',alignItems:'center',gap:8,margin:'8px 0'}}>
+              <span>绘图题型</span>
+              <select aria-label={'绘图题型 '+(i+1)} value="" disabled={busy} onChange={(e)=>{
+                const k=e.target.value as FigureKind
+                if(k) {
+                  const next = r.subject==='英语' ? diagramVariation('Look at the picture. 看图写单词。', '', '英语', true) : createFigureVariant(k,r.prompt+' '+(r.ai?.topic||''))
+                  if(next){replace(i,next);setError('')}
+                }
+              }}>
+                <option value="">自动匹配（可更换）</option>
+                {Object.entries(figureCatalog).filter(([k])=>r.subject==='数学'?!['writing','picture','icons'].includes(k):r.subject==='英语'?k==='icons':['icons','writing','picture'].includes(k)).map(([k,v])=><option key={k} value={k}>{v}</option>)}
+              </select>
+            </label>}
             <details>
               <summary>对照原题</summary>
               <button
@@ -156,6 +186,7 @@ function Mini({ rows, close, build }: { rows: Entry[]; close: () => void; build:
               placeholder="本地规则未能改编此题。请先校对题目或在这里手动编写变式。"
               onChange={(e) => replace(i, { ...draft[i], prompt: e.target.value })}
             />
+            {figures[i] && <img src={figures[i]} alt="新生成的题干与题图" style={{width:'100%',height:'auto',background:'#fff',border:'1px solid #ddd',borderRadius:8}} />}
             <textarea
               className="variant-answer"
               rows={2}

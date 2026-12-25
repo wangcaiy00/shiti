@@ -352,7 +352,7 @@ export function Generate({
                       <ArrowDown />
                     </button>
                   </div>
-                  {printableText(items[i], options) ? (
+                  {printableText(items[i], options) && !q.figure ? (
                     <p className="ordered-stem">{parseQuestion(q.text!).stem || '计算题'}</p>
                   ) : (
                     <button

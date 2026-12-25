@@ -1,0 +1,49 @@
+{
+  "name": "shiti",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "predev": "node scripts/ocr-assets.mjs",
+    "prebuild": "node scripts/ocr-assets.mjs",
+    "pretest": "node scripts/ocr-assets.mjs",
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "node tests/workflow.mjs",
+    "start": "node server/index.mjs",
+    "test:api": "node --test tests/backend.test.mjs",
+    "offline": "node scripts/offline.mjs",
+    "test:accounts": "node tests/accounts-e2e.mjs",
+    "test:full": "node tests/fullstack.mjs",
+    "test:history": "node tests/history.mjs",
+    "test:vision": "node tests/vision-live.mjs",
+    "test:workbook": "node tests/workbook.mjs",
+    "test:local": "node --test tests/backend.test.mjs tests/accounts.test.mjs tests/variants.test.mjs tests/grading.test.mjs tests/workbook-unit.test.mjs tests/question-layout.test.mjs tests/reprint.test.mjs tests/grouping.test.mjs tests/responseSlots.test.mjs",
+    "test:ux": "node tests/ux-accept.mjs"
+  },
+  "dependencies": {
+    "idb-keyval": "^6.2.2",
+    "lucide-react": "^0.577.0",
+    "onnxruntime-web": "1.23.2",
+    "pdf-lib": "^1.17.1",
+    "pdfjs-dist": "^5.5.207",
+    "pdfmarkdown-ppocrv5-models": "1.0.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "sharp": "0.34.5"
+  },
+  "devDependencies": {
+    "@types/react": "^19.2.7",
+    "@types/react-dom": "^19.2.3",
+    "@vitejs/plugin-react": "^5.1.1",
+    "playwright-core": "^1.58.0",
+    "prettier": "^3.10.3",
+    "typescript": "^5.9.3",
+    "vite": "^7.3.1"
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "license": "MIT"
+}

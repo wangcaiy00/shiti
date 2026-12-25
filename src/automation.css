@@ -1,0 +1,169 @@
+.suggestion {
+  margin: 12px 0;
+  background: #f3f7fd;
+  border-radius: 10px;
+  padding: 14px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.suggestion .text,
+.hint a {
+  color: var(--blue);
+}
+.handwriting .bar {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.hint a {
+  flex-shrink: 0;
+}
+.scan-state,
+.reading,
+.evidence {
+  font-size: 13px;
+  line-height: 1.7;
+  color: #425777;
+  overflow-wrap: anywhere;
+}
+.scan-state {
+  padding: 10px 18px;
+  background: #f0f7ff;
+  color: #2258ac;
+  max-height: 128px;
+  overflow: auto;
+}
+.scan-state .text,
+.reading summary,
+.evidence summary,
+.evidence a {
+  color: var(--blue);
+  cursor: pointer;
+}
+.scan-error,
+.reading.is-wrong strong {
+  color: #b34429;
+}
+.reading {
+  padding: 8px 0;
+  white-space: pre-wrap;
+}
+.reading.is-review strong {
+  color: #915600;
+}
+.reading.is-right strong,
+.practice-item strong {
+  color: #11704d;
+}
+.evidence {
+  margin: 0 0 12px;
+  padding: 10px 13px;
+  border-radius: 9px;
+  background: #f3f7fd;
+}
+.evidence summary {
+  font-weight: 600;
+}
+.evidence time {
+  color: #72839e;
+  font-variant-numeric: tabular-nums;
+}
+.evidence details[open] summary {
+  margin-bottom: 7px;
+}
+.evidence hr {
+  border: 0;
+  border-top: 1px solid #dbe6f5;
+  margin: 8px 0;
+}
+.evidence a {
+  display: inline-block;
+  margin-top: 5px;
+}
+.plan {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin: 16px 0;
+  padding: 16px 20px;
+  background: linear-gradient(110deg, #f2f7ff, #fff);
+}
+.plan .plan-copy {
+  flex: 1;
+  min-width: 200px;
+}
+.plan h3 {
+  font-size: 16px;
+  color: var(--ink);
+  margin-bottom: 4px;
+}
+.plan p {
+  font-size: 13px;
+  color: #5f7495;
+  margin: 0;
+}
+.plan select {
+  max-width: 190px;
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+.practice-item {
+  margin: 14px 0;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+}
+.practice-item p {
+  margin: 10px 0 0;
+  font-size: 14px;
+  white-space: pre-wrap;
+}
+.practice-item canvas {
+  max-width: 100%;
+}
+.practice-item .bar b {
+  margin-right: auto;
+}
+.practice-item .bar {
+  gap: 8px;
+}
+.settings .record-session {
+  width: 100%;
+  margin: 4px 0 10px;
+}
+.mini-editor .checking {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--blue);
+  font-size: 14px;
+}
+@media (max-width: 740px) {
+  .plan {
+    padding: 14px;
+    gap: 8px;
+  }
+  .plan .plan-copy {
+    flex: 1 0 100%;
+  }
+  .plan select {
+    flex: 1;
+    width: 40%;
+    max-width: none;
+    font-size: 13px;
+  }
+  .plan .primary {
+    font-size: 13px;
+    padding: 0 12px;
+  }
+  .question .bar {
+    flex-wrap: wrap;
+  }
+  .practice-item .bar {
+    flex-wrap: wrap;
+  }
+  .scan-state {
+    max-height: none;
+  }
+}

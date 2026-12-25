@@ -1,0 +1,18 @@
+{
+  "ocr.wasm": {
+    "url": "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.23.2/dist/ort-wasm-simd-threaded.wasm",
+    "integrity": "sha256-ReruJ3Ya2IN0Ko1Lj84VONYM5DtRrfFyb6/MxZuMGhU="
+  },
+  "det.ort": {
+    "url": "https://cdn.jsdelivr.net/npm/pdfmarkdown-ppocrv5-models@1.0.0/detection/PP-OCRv5_mobile_det_infer.ort",
+    "integrity": "sha256-MKz8TiHyojZp0Bp1quuSGQ+Wh0YTEIoPcIa+0mRCCrw="
+  },
+  "rec.onnx": {
+    "url": "https://cdn.jsdelivr.net/npm/pdfmarkdown-ppocrv5-models@1.0.0/recognition/PP-OCRv5_mobile_rec_infer.onnx",
+    "integrity": "sha256-0lPDy+5uUHgopScaMKsOyK58KpnQzI5vhE/jgICdIrM="
+  },
+  "dict.txt": {
+    "url": "https://cdn.jsdelivr.net/npm/pdfmarkdown-ppocrv5-models@1.0.0/recognition/ppocrv5_dict.txt",
+    "integrity": "sha256-nfyAxQtssHOZpHp88l0R20dftK0OH8lrLv9kZ8gWb/M="
+  }
+}

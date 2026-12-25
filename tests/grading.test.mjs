@@ -1,0 +1,624 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { once } from 'node:events'
+import { DatabaseSync } from 'node:sqlite'
+import {
+  arithmetic,
+  evaluateExpression,
+  extractStudentNumber,
+  answersEquivalent,
+  grade,
+  checkedVariants,
+} from '../server/grading.mjs'
+import { alignQuestionBoxes, inspectBoxRedInk } from '../server/ocr-locate.mjs'
+import { questionRect } from '../server/crop.mjs'
+import { local } from '../server/local.mjs'
+import { modelConfig } from '../server/deepseek.mjs'
+
+const sample = {
+  box: [70, 150, 880, 245],
+  prompt: '37 + 25 =',
+  mark: 'cross',
+  student: '52',
+  confidence: 0.99,
+  topic: '进位加法',
+  reason: '',
+  answer: '62',
+  explanation: '37 + 25 = 62',
+  diagram: false,
+}
+const payload = (items = [sample]) => JSON.stringify({ subject: '数学', items })
+async function responder(t, answers) {
+  let calls = 0
+  const server = createServer(async (req, res) => {
+    for await (const _ of req) {
+    }
+    const content = answers[calls++] ?? 'invalid'
+    res.writeHead(200, { 'Content-Type': 'application/json' })
+    res.end(JSON.stringify({ choices: [{ message: { content } }] }))
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => server.close())
+  return {
+    model: {
+      ...modelConfig(
+        {
+          model: 'test',
+          baseUrl: 'http://127.0.0.1:' + server.address().port,
+          timeoutMs: 6000,
+          maxTokens: 3000,
+        },
+        { DEEPSEEK_API_KEY: 'synthetic-only' },
+      ),
+      vision: true,
+    },
+    calls: () => calls,
+  }
+}
+test('only unambiguous integer arithmetic qualifies', () => {
+  assert.equal(arithmetic('３７＋２５＝'), 62)
+  assert.equal(arithmetic('12 × 6 ='), 72)
+  assert.equal(arithmetic('−2+4'), undefined)
+  for (const p of ['x+5=7', '8/0', '2²+8', '1 2+5', '3/4', '2+3=4', '2+3=？.', '35%×2'])
+    assert.equal(arithmetic(p), undefined)
+})
+test('invalid output retries once; exact errors override ticks, conflicting crosses require review', async (t) => {
+  const rows = [
+    { mark: 'tick' },
+    { mark: 'cross', student: '62' },
+    { mark: 'unclear' },
+    { mark: 'none', confidence: 0.91 },
+    { mark: 'none' },
+    { mark: 'none', student: '62' },
+    { mark: 'none', student: '?' },
+    { mark: 'cross', confidence: 0.51 },
+    { mark: 'none', prompt: 'x+5=7', answer: '2', student: '3' },
+  ].map((r, i) => ({ ...sample, ...r, box: [20, i * 100, 900, i * 100 + 80] }))
+  const { model, calls } = await responder(t, [
+    payload([{ ...sample, box: [1, 0, 1100, 20] }]),
+    payload(rows),
+    JSON.stringify({ checks: [false] }),
+  ])
+  const page = await grade(model, 'data:image/jpeg;base64,AA==')
+  assert.equal(calls(), 3)
+  assert.deepEqual(
+    page.items.map((q) => q.verdict),
+    ['wrong', 'review', 'review', 'review', 'wrong', 'right', 'review', 'review', 'review'],
+  )
+  assert.equal(page.items.at(-1).verified, false)
+  assert.match(page.items[4].basis, /可能有误/)
+})
+test('unsafe or wrong variants are rejected despite plausible reasoning', async (t) => {
+  const { model, calls } = await responder(t, ['{"checks":[false]}'])
+  let turn = 0
+  await assert.rejects(
+    checkedVariants(model, [sample], async () => ({
+      items: [{ prompt: '45 + 23 =', answer: ++turn === 1 ? '58。正确答案是68。' : '68。' }],
+    })),
+  )
+  assert.equal(turn, 2)
+  assert.equal(calls(), 1)
+})
+test('per-account atomic scans, idempotent parallel retries, no correction overwrite or cross-account access', async (t) => {
+  const { model, calls } = await responder(t, [payload(), payload(), payload(), '{', '{}'])
+  const db = new DatabaseSync(':memory:')
+  t.after(() => db.close())
+  db.exec(
+    "PRAGMA foreign_keys=ON; CREATE TABLE users(id TEXT PRIMARY KEY); INSERT INTO users VALUES ('a'),('b');",
+  )
+  for (const migration of ['0000_mistakes', '0001_local', '0002_sources']) {
+    const sql = readFileSync('server/migrations/' + migration + '.sql', 'utf8')
+    db.exec(sql)
+    db.exec(sql)
+  }
+  const a = local(db, 'a', model, () => {}),
+    b = local(db, 'b', model, () => {})
+  const sheet = (n) =>
+    'data:image/jpeg;base64,' + readFileSync('tests/sheet' + n + '.jpg').toString('base64')
+  const body = { url: sheet(''), sourceId: 'source', name: 'test', pageNo: 1 }
+  const [page, again] = await Promise.all([a.scan(body), a.scan(body)])
+  assert.equal(page.added, 1)
+  assert.equal(again.added, 0)
+  assert.equal(calls(), 1)
+  const id = page.items[0].id
+  assert.throws(() => b.original(page.digest))
+  assert.throws(() => b.practice({ ids: [id], action: '练习答错', title: '隔离' }))
+  db.prepare('UPDATE mistakes SET prompt=?,archived_at=? WHERE id=?').run('校对文字', 1, id)
+  await a.scan(body)
+  const read = () => db.prepare('SELECT prompt,archived_at FROM mistakes WHERE id=?').get(id)
+  assert.equal(read().archived_at, 1)
+  await a.scan({ ...body, url: sheet('2') })
+  assert.equal(read().archived_at, null)
+  assert.equal(read().prompt, '校对文字')
+  const entry = { id, prompt: read().prompt }
+  a.enrich([entry])
+  assert.equal(entry.ai.verified, false)
+  assert.equal(entry.stats.errors, 2)
+  assert.equal((await b.scan(body)).added, 1)
+  await assert.rejects(a.scan({ ...body, url: sheet('2'), name: '' }))
+  await assert.rejects(b.scan({ ...body, url: sheet('2') }))
+  assert.equal(db.prepare('SELECT count(*) AS n FROM scans').get().n, 3)
+  assert.equal(db.prepare('SELECT count(*) AS n FROM mistakes').get().n, 2)
+})
+
+test('verified unmarked non-arithmetic questions grade accurately without flooding review', async (t) => {
+  const rows = [
+    {
+      box: [80, 100, 920, 180],
+      prompt: '站在不同位置观察同一个长方体，每次最多只能看到这个长方体的（ ）个面。',
+      mark: 'none',
+      student: '3',
+      confidence: 0.95,
+      topic: '观察物体',
+      reason: '',
+      answer: '3',
+      explanation: '从顶点方向最多看到3个面。',
+      diagram: false,
+    },
+    {
+      box: [80, 200, 920, 280],
+      prompt: '相邻的两个长度单位之间的进率是10。',
+      mark: 'none',
+      student: '√',
+      confidence: 0.96,
+      topic: '长度单位',
+      reason: '米和千米进率为1000',
+      answer: '×',
+      explanation: '米和千米之间的进率是1000。',
+      diagram: false,
+    },
+    {
+      box: [80, 300, 920, 380],
+      prompt: '看图连一连。',
+      mark: 'none',
+      student: '连线',
+      confidence: 0.9,
+      topic: '观察物体',
+      reason: '',
+      answer: '小鸟连上面',
+      explanation: '看图判断。',
+      diagram: true,
+    },
+  ]
+  const { model } = await responder(t, [
+    payload(rows),
+    JSON.stringify({ checks: [true, true], matches: [true, false] }),
+  ])
+  const page = await grade(model, 'data:image/jpeg;base64,AA==')
+  assert.deepEqual(
+    page.items.map((q) => q.verdict),
+    ['right', 'wrong', 'review'],
+  )
+  assert.match(page.items[0].basis, /核验作答正确/)
+  assert.match(page.items[1].basis, /核验判错/)
+  assert.match(page.items[2].basis, /含图示/)
+  assert.equal(answersEquivalent('√', '×'), false)
+  assert.equal(answersEquivalent('c', 'C'), true)
+  assert.equal(answersEquivalent('8，5，0，八点五零', '8, 5, 0, 八点五零'), true)
+})
+
+test('OCR alignment corrects drifted VLM boxes, excludes score headers, and preserves tilted lines', () => {
+  const items = [
+    {
+      box: [80, 120, 920, 250],
+      sourceNumber: '1',
+      prompt: '一盒水彩笔8.50元，8.50元读作（ ）元。',
+      student: '八点五零',
+      diagram: false,
+    },
+    {
+      box: [80, 250, 920, 310],
+      sourceNumber: '2',
+      prompt: '站在不同位置观察同一个长方体，最多看到（ ）个面。',
+      student: '3',
+      diagram: false,
+    },
+  ]
+  const spans = [
+    { l: 120, t: 114, r: 830, b: 148, text: '题号 一 二 三 四 五 六 七 总分' },
+    { l: 120, t: 145, r: 180, b: 173, text: '得分' },
+    { l: 84, t: 188, r: 417, b: 220, text: '一、填一填。（每空1分，共22分）' },
+    { l: 105, t: 222, r: 890, b: 250, text: '1.一盒水彩笔8.50元，8.50元读作' },
+    { l: 125, t: 252, r: 295, b: 274, text: '(八点五零)元。' },
+    { l: 102, t: 268, r: 860, b: 298, text: '2.站在不同位置观察同一个长方体，最多看到(3)' },
+    { l: 124, t: 298, r: 192, b: 320, text: '个面。' },
+  ]
+  const aligned = alignQuestionBoxes(items, spans, 1800, 2400, 0)
+  assert.equal(aligned[0].grounded, true)
+  // Excludes score table and section header above Q1, and keeps Q1 line 2 intact despite slight tilt overlap!
+  assert(aligned[0].box[1] >= 218 && aligned[0].box[1] <= 224, 'Q1 top: ' + aligned[0].box)
+  assert(aligned[0].box[3] >= 274, 'Q1 bottom includes line 2: ' + aligned[0].box)
+  assert(aligned[1].box[1] >= 264 && aligned[1].box[3] >= 320, 'Q2 bounds: ' + aligned[1].box)
+
+  // Score-table red tail originating at t=126 must NOT count as a local red mark for Q1 (t=220..278).
+  const red = inspectBoxRedInk(aligned[0].levelBox, [
+    { l: 776, t: 126, r: 819, b: 230, w: 43, h: 104, pixels: 287, giant: false },
+  ])
+  assert.equal(red.hasLocalRedMark, false)
+
+  // Grounded box in crop.mjs preserves bounds without climbing up into headers
+  const W = 200,
+    H = 200
+  const gray = new Uint8Array(W * H).fill(240)
+  for (let x = 20; x < 180; x++) gray[50 * W + x] = 30
+  const rect = questionRect({ box: [100, 220, 900, 280], grounded: true }, [], gray, W, H)
+  assert.equal(rect.blank, false)
+  assert(rect.top >= 42 && rect.top <= 46)
+})
+
+test('scan cache automatically upgrades legacy v1 scans and supports explicit refresh', async (t) => {
+  const { model, calls } = await responder(t, [payload(), payload()])
+  const db = new DatabaseSync(':memory:')
+  t.after(() => db.close())
+  db.exec("PRAGMA foreign_keys=ON; CREATE TABLE users(id TEXT PRIMARY KEY); INSERT INTO users VALUES ('a');")
+  for (const migration of ['0000_mistakes', '0001_local', '0002_sources']) {
+    db.exec(readFileSync('server/migrations/' + migration + '.sql', 'utf8'))
+  }
+  const a = local(db, 'a', model, () => {})
+  const url = 'data:image/jpeg;base64,' + readFileSync('tests/sheet.jpg').toString('base64')
+  const body = { url, sourceId: 's1', name: 'test', pageNo: 1 }
+  // First scan writes version=5
+  const first = await a.scan(body)
+  assert.equal(first.version, 5)
+  assert.equal(calls(), 1)
+  // Normal repeat reuses v2 cache
+  const reused = await a.scan(body)
+  assert.equal(reused.reused, true)
+  assert.equal(calls(), 1)
+  // Explicit refresh re-runs scan without duplicating mistake rows or error logs
+  const refreshed = await a.scan({ ...body, refresh: true })
+  assert.equal(refreshed.reused, undefined)
+  assert.equal(calls(), 2)
+  assert.equal(db.prepare('SELECT count(*) AS n FROM mistakes').get().n, 1)
+  assert.equal(db.prepare('SELECT count(*) AS n FROM practice_log').get().n, 1)
+})
+
+test('homework mode grades ungraded diagram/table, blank, and word problems without polluting mistakes', async (t) => {
+  const rows = [
+    {
+      box: [60, 80, 920, 320],
+      prompt: '下面是“A市—E市”沿线各大站的火车里程表。(1) B市到C市有多少千米？(2) B市到E市有多少千米？',
+      mark: 'none',
+      student: '(1) 423-185=238（千米） (2) 916-185=731（千米）',
+      confidence: 0.94,
+      topic: '里程表与减法应用',
+      reason: '',
+      answer: '(1) 238千米 (2) 731千米',
+      explanation: 'B到C用423-185=238；B到E用916-185=731。',
+      studentCorrect: true,
+      diagram: true,
+    },
+    {
+      box: [60, 360, 920, 520],
+      prompt: '看图求周长。长方形长8厘米，宽5厘米。',
+      mark: 'none',
+      student: '8+5=13（厘米）',
+      confidence: 0.93,
+      topic: '长方形周长',
+      reason: '只算了长加宽，忘记乘2',
+      answer: '26厘米',
+      explanation: '周长 = (8 + 5) × 2 = 26（厘米）。',
+      studentCorrect: false,
+      diagram: true,
+    },
+    {
+      box: [60, 560, 920, 720],
+      prompt: '学校门前有一条公路，每隔3米种一棵树，从头到尾共种201棵，公路长多少米？',
+      mark: 'none',
+      student: '',
+      confidence: 0.95,
+      topic: '植树问题',
+      reason: '未作答',
+      answer: '600米',
+      explanation: '(201 - 1) × 3 = 600（米）。',
+      studentCorrect: false,
+      diagram: false,
+    },
+    {
+      box: [60, 760, 920, 900],
+      prompt: '补充算式。',
+      mark: 'none',
+      student: '看不清',
+      confidence: 0.65,
+      topic: '竖式计算',
+      reason: '',
+      answer: '12',
+      explanation: '模糊。',
+      studentCorrect: null,
+      diagram: false,
+    },
+  ]
+  const { model } = await responder(t, [
+    payload(rows),
+    JSON.stringify({ checks: [true, false], matches: [false, null] }),
+  ])
+  const page = await grade(model, 'data:image/jpeg;base64,AA==', { mode: 'homework' })
+  assert.equal(page.mode, 'homework')
+  assert.deepEqual(
+    page.items.map((q) => q.verdict),
+    ['right', 'wrong', 'wrong', 'review'],
+  )
+  assert.match(page.items[0].basis, /视觉批改正确/)
+  assert.equal(page.items[0].verified, true)
+  assert.match(page.items[1].basis, /视觉批改判错/)
+  assert.match(page.items[2].basis, /未作答/)
+  assert.match(page.items[3].basis, /核对/)
+
+  // Verify local.scan in homework mode bypasses graded cache and waits for parent confirmation before saving to mistakes.
+  const db = new DatabaseSync(':memory:')
+  t.after(() => db.close())
+  db.exec("PRAGMA foreign_keys=ON; CREATE TABLE users(id TEXT PRIMARY KEY); INSERT INTO users VALUES ('u1');")
+  for (const migration of ['0000_mistakes', '0001_local', '0002_sources']) {
+    db.exec(readFileSync('server/migrations/' + migration + '.sql', 'utf8'))
+  }
+  const recheckWrong = JSON.stringify({
+    student: '52',
+    mark: 'none',
+    answer: '62',
+    explanation: '37 + 25 = 62',
+    studentCorrect: false,
+    reason: '十位漏加进位1',
+    confidence: 0.96,
+  })
+  const { model: m2, calls: c2 } = await responder(t, [
+    payload([{ ...sample, mark: 'none', student: '52', studentCorrect: false }]),
+    recheckWrong,
+    payload([{ ...sample, mark: 'none', student: '52', studentCorrect: false }]),
+    recheckWrong,
+  ])
+  const svc = local(db, 'u1', m2, () => {})
+  const url = 'data:image/jpeg;base64,' + readFileSync('tests/sheet.jpg').toString('base64')
+  const gradedRes = await svc.scan({ url, sourceId: 's1', name: 'hw', pageNo: 1, mode: 'graded' })
+  assert.equal(gradedRes.added, 1)
+  const callsAfterGraded = c2()
+  const hwRes = await svc.scan({ url, sourceId: 's1', name: 'hw', pageNo: 1, mode: 'homework' })
+  assert(c2() > callsAfterGraded, 'homework mode must not silently reuse a graded-mode cache')
+  assert.equal(hwRes.mode, 'homework')
+  assert.equal(hwRes.added, 0, 'homework mode defers mistake insertion until parent confirmation')
+})
+
+test('decimal unit arithmetic and multi-step expressions grade deterministically on unmarked sheets', async (t) => {
+  assert.equal(evaluateExpression('7.5米+16.8米=')?.display, '24.3米')
+  assert.equal(evaluateExpression('21.3元-13.9元=')?.display, '7.4元')
+  assert.equal(evaluateExpression('7×7+58')?.display, '107')
+  assert.equal(evaluateExpression('1000-30×9')?.display, '730')
+  assert.equal(evaluateExpression('72÷(12-6)')?.display, '12')
+  assert.equal(evaluateExpression('5×(100-40)')?.display, '300')
+  assert.equal(evaluateExpression('脱式计算。\n940-352-180')?.display, '408')
+  assert.equal(evaluateExpression('x+5=7'), null)
+  assert.equal(evaluateExpression('3/4'), null)
+  assert.equal(evaluateExpression('10÷3'), null)
+  assert.equal(extractStudentNumber('=47+58\n=105')?.num, 105)
+  assert.equal(extractStudentNumber('=1000-270=730')?.num, 730)
+  assert.equal(answersEquivalent('7.5', '7.4元'), false)
+  assert.equal(answersEquivalent('24.3', '24.3米'), true)
+  assert.equal(answersEquivalent('24.3厘米', '24.3米'), false)
+
+  const rows = [
+    {
+      box: [60, 80, 450, 220],
+      prompt: '7.5米+16.8米=',
+      mark: 'none',
+      student: '24.3',
+      confidence: 0.95,
+      topic: '小数加法',
+      reason: '',
+      answer: '24.3米',
+      explanation: '7.5+16.8=24.3',
+      diagram: false,
+    },
+    {
+      box: [500, 80, 920, 220],
+      prompt: '21.3元-13.9元=',
+      mark: 'none',
+      student: '7.5',
+      confidence: 0.9,
+      topic: '小数减法',
+      reason: '学生算成7.5，应为7.4',
+      answer: '7.4元',
+      explanation: '21.3-13.9=7.4',
+      diagram: false,
+    },
+    {
+      box: [60, 260, 450, 420],
+      prompt: '7×7+58',
+      mark: 'none',
+      student: '=47+58\n=105',
+      confidence: 0.97,
+      topic: '混合运算',
+      reason: '7×7算成47',
+      answer: '107',
+      explanation: '7×7=49，49+58=107',
+      diagram: false,
+    },
+    {
+      box: [500, 260, 920, 420],
+      prompt: '1000-30×9',
+      mark: 'none',
+      student: '=1000-270=730',
+      confidence: 0.97,
+      topic: '混合运算',
+      reason: '',
+      answer: '730',
+      explanation: '30×9=270，1000-270=730',
+      diagram: false,
+    },
+  ]
+  const { model, calls } = await responder(t, [payload(rows)])
+  const page = await grade(model, 'data:image/jpeg;base64,AA==')
+  // All 4 solved deterministically without even needing verifyDetailed LLM call!
+  assert.equal(calls(), 1)
+  assert.deepEqual(
+    page.items.map((q) => q.verdict),
+    ['right', 'wrong', 'wrong', 'right'],
+  )
+  assert.equal(page.items[1].solution, '7.4元')
+  assert.equal(page.items[2].solution, '107')
+})
+
+test('alignQuestionBoxes isolates multi-column shared-prefix grids and preserves diagram height', () => {
+  // Reproduces the real "第2课时 数与代数(2)" 4-column 脱式计算 grid where all 4 items
+  // share sourceNumber "2" and first line "脱式计算。"
+  const items = [
+    {
+      box: [80, 235, 225, 325],
+      sourceNumber: '2',
+      prompt: '脱式计算。\n400÷8-45',
+      student: '=50-45\n=5',
+      diagram: false,
+    },
+    {
+      box: [245, 235, 395, 325],
+      sourceNumber: '2',
+      prompt: '脱式计算。\n940-352-180',
+      student: '=588-180\n=408',
+      diagram: false,
+    },
+    {
+      box: [415, 235, 560, 325],
+      sourceNumber: '2',
+      prompt: '脱式计算。\n(75+25)×4',
+      student: '=100×4\n=400',
+      diagram: false,
+    },
+    {
+      box: [580, 235, 725, 325],
+      sourceNumber: '2',
+      prompt: '脱式计算。\n55÷5+150',
+      student: '=11+150\n=161',
+      diagram: false,
+    },
+    // Side-by-side diagram questions ("在点子图上画一个钝角" next to "接着画一个长方形")
+    {
+      box: [90, 485, 440, 640],
+      sourceNumber: '1',
+      prompt: '在点子图上画一个钝角。',
+      student: '画了一个直角',
+      diagram: true,
+    },
+    {
+      box: [460, 485, 790, 640],
+      sourceNumber: '2',
+      prompt: '接着画一个长方形。',
+      student: '画了一个长方形',
+      diagram: true,
+    },
+  ]
+  const spans = [
+    { l: 75, t: 210, r: 190, b: 230, text: '2.脱式计算。' },
+    { l: 92, t: 242, r: 198, b: 262, text: '400÷8-45' },
+    { l: 90, t: 268, r: 165, b: 290, text: '=50-45' },
+    { l: 256, t: 242, r: 375, b: 262, text: '940-352-180' },
+    { l: 254, t: 268, r: 345, b: 292, text: '=588-180' },
+    { l: 428, t: 242, r: 538, b: 262, text: '(75+25)×4' },
+    { l: 590, t: 242, r: 695, b: 262, text: '55÷5+150' },
+    { l: 75, t: 340, r: 185, b: 362, text: '3.我会算。' },
+    { l: 105, t: 490, r: 365, b: 515, text: '1.在点子图上画一个钝角。' },
+    { l: 470, t: 490, r: 710, b: 515, text: '2.接着画一个长方形。' },
+    { l: 95, t: 680, r: 420, b: 708, text: '一、解决问题' },
+  ]
+  const aligned = alignQuestionBoxes(items, spans, 1800, 2400, 0)
+  // Q2 ("940-352-180") must stay tightly inside column 2 (never stretching to x=0 or y=465!)
+  assert(aligned[1].box[0] >= 220 && aligned[1].box[2] <= 410, 'col2 X bounds: ' + aligned[1].box)
+  assert(aligned[1].box[1] >= 230 && aligned[1].box[3] <= 340, 'col2 Y bounds: ' + aligned[1].box)
+  // Adjacent diagram Q1 ("在点子图上画一个钝角") must NOT be chopped to height 40 by Q2 on the right!
+  assert(aligned[4].box[3] - aligned[4].box[1] >= 130, 'diagram height preserved: ' + aligned[4].box)
+})
+
+test('decimal cross, erroneous tick, correct tick, uncertain reading and unmarked pages retain independent evidence',async t=>{
+ for(const mode of ['graded','homework']){
+   const entries=[['cross','21',.98,'wrong'],['tick','21',.98,'wrong'],['cross','2.10',.99,'review'],['tick','2.1',.98,'right'],['tick','21',.87,'review'],['none','21',.98,'wrong']]
+   const items=entries.map(([mark,student,confidence],i)=>({...sample,mark,student,confidence,prompt:'9.3 - 7.2 =',answer:'2.1',box:[60,i*150,800,i*150+95]}))
+   const {model}=await responder(t,[payload(items),payload([{...items[0],mark:'none'}])])
+   const page=await grade(model,'data:image/jpeg;base64,AA==',{mode})
+   assert.deepEqual(page.items.map(q=>q.verdict),entries.map(e=>e[3]))
+   assert.equal(page.items[1].solution,'2.1')
+   assert.equal(page.items[1].initialDecision.verdict,'right')
+   assert.equal(page.items[1].originalReading.student,'21')
+   assert.match(page.items[1].reason,/精确计算/)
+   const unmarked=await grade(model,'data:image/jpeg;base64,AA==',{mode})
+   assert.equal(unmarked.items[0].verdict,'wrong')
+ }
+})
+
+test('same-digest re-scan updates unedited mistake prompt and links homework mode without duplicating', async (t) => {
+  const db = new DatabaseSync(':memory:')
+  t.after(() => db.close())
+  db.exec("PRAGMA foreign_keys=ON; CREATE TABLE users(id TEXT PRIMARY KEY); INSERT INTO users VALUES ('u1');")
+  for (const migration of ['0000_mistakes', '0001_local', '0002_sources']) {
+    db.exec(readFileSync('server/migrations/' + migration + '.sql', 'utf8'))
+  }
+  const itemV1 = {
+    ...sample,
+    prompt: '5角8分 = 元',
+    student: '5.8元',
+    answer: '0.58元',
+    topic: '人民币单位换算',
+    mark: 'cross',
+    studentCorrect: false,
+    sourceNumber: '6',
+    confidence: 0.98,
+    box: [70, 150, 880, 245],
+  }
+  const recheckItem = JSON.stringify({
+    prompt: '5角8分 = 元',
+    student: '5.8元',
+    mark: 'cross',
+    answer: '0.58元',
+    explanation: '5角=0.5元，8分=0.08元',
+    studentCorrect: false,
+    reason: '小数点位置错',
+    confidence: 0.98,
+  })
+  const server = createServer(async (req, res) => {
+    let raw = ''
+    for await (const c of req) raw += c
+    const guide = JSON.parse(raw).messages?.[0]?.content || ''
+    const content = guide.includes('items') ? payload([itemV1]) : recheckItem
+    res.writeHead(200, { 'Content-Type': 'application/json' })
+    res.end(JSON.stringify({ choices: [{ message: { content } }] }))
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => server.close())
+  const model = {
+    ...modelConfig(
+      {
+        model: 'test',
+        baseUrl: 'http://127.0.0.1:' + server.address().port,
+        timeoutMs: 6000,
+        maxTokens: 3000,
+      },
+      { DEEPSEEK_API_KEY: 'synthetic-only' },
+    ),
+    vision: true,
+  }
+  const svc = local(db, 'u1', model, () => {})
+  const url = 'data:image/jpeg;base64,' + readFileSync('tests/sheet.jpg').toString('base64')
+  const first = await svc.scan({ url, sourceId: 's1', name: '数学验收', pageNo: 2 })
+  assert.equal(first.items[0].prompt, '5角8分 = （　　）元')
+  const mistakeId = first.items[0].id
+  // Simulate legacy DB row that still had old prompt without brackets
+  db.prepare('UPDATE mistakes SET prompt=? WHERE owner=? AND id=?').run('5角8分 = 元', 'u1', mistakeId)
+  // Re-scanning in homework mode binds to the exact same mistakeId and refreshes unedited prompt
+  const hw = await svc.scan({
+    url,
+    sourceId: 's1',
+    name: '数学验收',
+    pageNo: 2,
+    refresh: true,
+    mode: 'homework',
+  })
+  assert.equal(hw.items[0].id, mistakeId)
+  assert.equal(hw.items[0].saved, true)
+  const rowAfter = db.prepare('SELECT prompt FROM mistakes WHERE owner=? AND id=?').get('u1', mistakeId)
+  assert.equal(rowAfter.prompt, '5角8分 = （　　）元')
+  // Custom user edit in mistakes must NOT be overwritten by a subsequent re-scan
+  db.prepare('UPDATE mistakes SET prompt=? WHERE owner=? AND id=?').run('自定义校对：5角8分 = （　　）元', 'u1', mistakeId)
+  await svc.scan({ url, sourceId: 's1', name: '数学验收', pageNo: 2, refresh: true, mode: 'graded' })
+  const rowCustom = db.prepare('SELECT prompt FROM mistakes WHERE owner=? AND id=?').get('u1', mistakeId)
+  assert.equal(rowCustom.prompt, '自定义校对：5角8分 = （　　）元')
+})

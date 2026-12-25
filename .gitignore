@@ -1,0 +1,15 @@
+node_modules/
+dist/
+public/ocr/
+scratch/
+*.log
+/server/config*.json
+!/server/config.example.json
+!/server/config.local.example.json
+server/data/
+.env
+.env.*
+sites/
+*.sqlite*
+Shiti.html
+*.zip

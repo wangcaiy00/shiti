@@ -209,13 +209,13 @@ export function drawObject(
     } else if (icon === 'banknote' || icon === 'coin') {
       if (icon === 'banknote') {
         ctx.strokeRect(2, 2, 96, 96)
-        ctx.strokeRect(7, 10, 86, 80)
-        ctx.font = '12px sans-serif'
+        ctx.strokeRect(7, 8, 86, 84)
+        ctx.font = '10px sans-serif'
         ctx.textAlign = 'center'; ctx.textBaseline = 'middle'
-        ctx.fillText('学习示意', 50, 23)
+        ctx.fillText('学习示意', 50, 24)
       } else dot(50,50,46,false)
       ctx.font = 'bold 26px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'
-      ctx.fillText(item.text || '', 50, icon === 'banknote' ? 60 : 50, 85)
+      ctx.fillText(item.text || '', 50, icon === 'banknote' ? 62 : 50, 82)
     } else if (icon === 'house') house(ctx, item)
     else if (icon === 'rect' || icon === 'square') ctx.strokeRect(1, 1, 98, 98)
     else if (icon === 'circle' || icon === 'dot') dot(50, 50, 48, icon === 'dot')
@@ -381,7 +381,7 @@ export function drawFigure(
       aw = (w * (r - l)) / 1000,
       ah = (h * (bottom - t)) / 1000
     drawObject(ctx, item, ax, ay, aw, ah, size, {
-      fillCircle: hasLines && !preserveOrder,
+      fillCircle: hasLines,
       haloLabel: hasLines,
     })
   }

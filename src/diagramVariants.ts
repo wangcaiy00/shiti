@@ -257,11 +257,15 @@ function make(kind: FigureKind, input = ''): Exercise {
       r = 8,
       c = 9
     f.grid(c, r, step, x, y, false, kind === 'symmetry' ? 4 : undefined)
-    if (kind === 'grid')
+    if (kind === 'grid') {
+      const rw = range(3, 5),
+        rh = range(2, 4),
+        perim = 2 * (rw + rh)
       return f.finish(
-        '每个小方格的边长为1厘米。在下面的方格纸上画一个周长为' + 2 * (3 + 2) + '厘米的长方形。',
-        '例如长3厘米、宽2厘米，周长为10厘米。',
+        '每个小方格的边长为1厘米。在下面的方格纸上画一个周长为' + perim + '厘米的长方形。',
+        '例如长' + rw + '厘米、宽' + rh + '厘米，周长为' + perim + '厘米。',
       )
+    }
     if (kind === 'position') {
       const a = range(2, 7),
         b = range(2, 6)
@@ -325,15 +329,16 @@ function make(kind: FigureKind, input = ''): Exercise {
       return f.finish('十格框中有几个圆点？还差几个就是10？', n + '个，差' + (10 - n) + '个。')
     }
     if (kind === 'abacus') {
-      const n = range(12, 99),
+      const af = new Figure(280),
+        n = range(12, 99),
         ds = [Math.floor(n / 10), n % 10]
-      f.grid(2, 1, 135, 340, 30)
+      af.grid(2, 1, 165, 335, 25)
       ds.forEach((d, i) => {
-        f.line([407 + i * 135, 25, 407 + i * 135, 168])
-        for (let j = 0; j < d; j++) f.add('rect', 373 + i * 135, 155 - j * 12, 68, 10)
-        f.label(i ? '个位' : '十位', 350 + i * 135, 175, 115, 35)
+        af.line([417 + i * 165, 25, 417 + i * 165, 190])
+        for (let j = 0; j < d; j++) af.add('dot', 404 + i * 165, 174 - j * 16, 26, 13)
+        af.label(i ? '个位' : '十位', 360 + i * 165, 204, 115, 34)
       })
-      return f.finish('计数器上表示的数是（　　）。', '' + n)
+      return af.finish('计数器上表示的数是（　　）。', '' + n)
     }
     if (kind === 'pattern') {
       ;['circle', 'triangle', 'square', 'circle', 'triangle', 'square', 'circle', 'triangle'].forEach(
@@ -364,7 +369,10 @@ function make(kind: FigureKind, input = ''): Exercise {
       h = range(1, 12),
       m = pick([0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55])
     f.add('clock', 390, 10, 230, 230, h + ':' + m)
-    return f.finish('看钟面，写出图中的时间。（　　）时（　　）分。', h + '时' + m + '分。')
+    return f.finish(
+      '看钟面，写出图中的时间。（　　）时（　　）分。',
+      m === 0 ? h + '时整（' + h + '时0分）。' : h + '时' + m + '分。',
+    )
   }
   if (kind === 'calendar') {
     const f = new Figure(325),
@@ -420,16 +428,27 @@ function make(kind: FigureKind, input = ''): Exercise {
     if (/圆(?!柱|锥)/.test(input)) {
       const r = range(3, 6),
         cx = 465,
-        cy = 135,
-        rad = 110
+        cy = 140,
+        rad = 112
       f.add('circle', cx - rad, cy - rad, rad * 2, rad * 2)
       f.line([cx, cy, cx + rad, cy])
       f.add('dot', cx - 4, cy - 4, 8, 8)
-      f.label('r=' + r + '厘米', 500, cy - 39, 155, 28)
+      f.label('r=' + r + 'cm', cx + 10, cy - 30, rad - 18, 22)
       const circ = input.includes('周长')
       return f.finish(
         '取π＝3.14，求图中圆的' + (circ ? '周长' : '面积') + '。',
         (circ ? 2 * 3.14 * r : 3.14 * r * r).toFixed(2) + (circ ? '厘米' : '平方厘米'),
+      )
+    }
+    if (input.includes('正方形')) {
+      const s = range(4, 9),
+        px = s * 22
+      f.add('square', 390, 32, px, px)
+      f.label(s + '厘米', 390, 32 + px + 10, px, 30)
+      const area = !input.includes('周长')
+      return f.finish(
+        '求图中正方形的' + (area ? '面积' : '周长') + '。',
+        area ? s + '×' + s + '＝' + s * s + '平方厘米' : s + '×4＝' + 4 * s + '厘米',
       )
     }
     if (/三角形|平行四边形|梯形/.test(input)) {
@@ -478,10 +497,11 @@ function make(kind: FigureKind, input = ''): Exercise {
       f.label('底面半径' + a + ' cm', 325, 230, 290, 32)
       f.label('高' + h + ' cm', 575, 105, 155, 36)
       const con = input.includes('圆锥')
+      const vol = ((3.14 * a * a * h) / (con ? 3 : 1)).toFixed(2).replace(/0+$/, '').replace(/\.$/, '')
+      const rounded = con && (a * a * h) % 3 !== 0
       return f.finish(
-        '取π＝3.14，计算图形的体积（必要时保留两位小数）。',
-        ((3.14 * a * a * h) / (con ? 3 : 1)).toFixed(2).replace(/0+$/, '').replace(/\.$/, '') +
-          '立方厘米（保留两位小数）',
+        '取π＝3.14，计算图形的体积' + (con ? '（必要时保留两位小数）' : '') + '。',
+        vol + '立方厘米' + (rounded ? '（保留两位小数）' : '。'),
       )
     }
     f.add('cube', 340, 24, 250, 195)
@@ -549,27 +569,39 @@ function make(kind: FigureKind, input = ''): Exercise {
         }
       })
     } else if (kind === 'pie') {
-      const v = [25, 25, 50]
-      f.add('circle', 370, 7, 240, 240)
-      f.line([490, 7, 490, 247])
-      f.line([490, 127, 610, 127])
-      f.label(names[0] + '25%', 495, 58, 105, 26)
-      f.label(names[1] + '25%', 495, 170, 105, 26)
-      f.label(names[2] + '50%', 370, 112, 115, 26)
-      return f.finish('根据扇形统计图，若共有80人，喜欢' + names[2] + '的有多少人？', '40人。')
+      const total = pick([40, 60, 80, 100, 120]),
+        slices = [
+          { name: names[0], pct: 25 },
+          { name: names[1], pct: 25 },
+          { name: names[2], pct: 50 },
+        ],
+        target = pick(slices)
+      f.add('circle', 370, 14, 240, 240)
+      f.line([490, 14, 490, 254])
+      f.line([490, 134, 610, 134])
+      f.label(names[0], 502, 62, 82, 22)
+      f.label('25%', 502, 86, 82, 20)
+      f.label(names[1], 502, 166, 82, 22)
+      f.label('25%', 502, 190, 82, 20)
+      f.label(names[2], 386, 110, 92, 24)
+      f.label('50%', 386, 138, 92, 22)
+      return f.finish(
+        '根据扇形统计图，若共有' + total + '人，喜欢' + target.name + '的有多少人？',
+        (total * target.pct) / 100 + '人。',
+      )
     } else {
       const x = 220,
-        base = 235,
-        step = 21
-      f.label('人数（人）', 110, 2, 125, 26)
-      f.line([x, 30, x, base, 840, base])
-      for (let i = 0; i <= 9; i++) {
-        f.label('' + i, x - 45, base - i * step - 10, 32, 20)
+        base = 244,
+        step = 20
+      f.label('人数（人）', 96, 4, 135, 24)
+      f.line([x, 36, x, base, 840, base])
+      for (let i = 0; i <= 10; i++) {
         f.line([x - 5, base - i * step, x + 5, base - i * step])
+        if (i % 2 === 0) f.label('' + i, x - 44, base - i * step - 11, 32, 22)
       }
       values.forEach((v, i) => {
         const xx = x + 95 + i * 140
-        f.label(kind === 'line' ? '' + (i + 1) + '月' : names[i], xx - 55, 244, 110, 32)
+        f.label(kind === 'line' ? '' + (i + 1) + '月' : names[i], xx - 55, 252, 110, 30)
         if (kind === 'bar') f.add('rect', xx - 24, base - v * step, 48, v * step)
         else f.add('dot', xx - 5, base - v * step - 5, 10, 10)
       })
@@ -615,7 +647,14 @@ function make(kind: FigureKind, input = ''): Exercise {
       )
     }
     f.add('rect', 420, 20, 160, 160)
-    for (let i = 0; i < n; i++) f.add('dot', 440 + (i % 2) * 80, 35 + Math.floor(i / 2) * 52, 18, 18)
+    const pips: Record<number, Array<[number, number]>> = {
+      1: [[500, 100]],
+      2: [[456, 56], [544, 144]],
+      3: [[456, 56], [500, 100], [544, 144]],
+      4: [[456, 56], [544, 56], [456, 144], [544, 144]],
+      5: [[456, 56], [544, 56], [500, 100], [456, 144], [544, 144]],
+    }
+    for (const [px, py] of pips[n]) f.add('dot', px - 10, py - 10, 20, 20)
     return f.finish(
       '一个六个面分别为1至6点的均匀骰子，掷一次，点数大于图示点数的可能性是几分之几？',
       6 - n + '/6（等值分数也正确）。',
@@ -625,11 +664,11 @@ function make(kind: FigureKind, input = ''): Exercise {
     const f = new Figure(270),
       n = range(2, 7)
     f.add('rect', 465, 35, 70, 186)
-    f.add('rect', 480, 221 - n * 22, 35, n * 22)
-    for (let i = 221 - n * 22 + 5; i < 221; i += 10) f.line([483, i, 512, i])
+    f.add('rect', 466, 221 - n * 22, 68, n * 22)
+    for (let i = 221 - n * 22 + 8; i < 221; i += 12) f.line([470, i, 530, i])
     for (let i = 0; i <= 8; i++) {
-      f.line([535, 221 - i * 22, 555, 221 - i * 22])
-      f.label('' + i, 560, 210 - i * 22, 40, 22)
+      f.line([535, 221 - i * 22, i % 2 === 0 ? 555 : 548, 221 - i * 22])
+      if (i % 2 === 0) f.label('' + i, 560, 210 - i * 22, 40, 22)
     }
     return f.finish('观察量杯刻度，每一格代表100毫升，水量是多少？', n * 100 + '毫升。')
   }
@@ -721,7 +760,7 @@ export function diagramVariation(
     [/量杯|容量|测量仪器/, 'measurement'],
     [/分数|阴影|涂色/, 'fraction'],
     [
-      /(长方形|三角形|梯形|平行四边形|圆).*(面积|周长)|(面积|周长).*(长方形|三角形|梯形|平行四边形|圆)/,
+      /(长方形|正方形|三角形|梯形|平行四边形|圆).*(面积|周长)|(面积|周长).*(长方形|正方形|三角形|梯形|平行四边形|圆)/,
       'plane',
     ],
     [/数数|数一数|一共多少个|一共有几个/, 'count'],

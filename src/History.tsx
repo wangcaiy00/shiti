@@ -76,10 +76,22 @@ function Mini({ rows, close, build }: { rows: Entry[]; close: () => void; build:
   const ai = session?.ai?.configured
   const automatic = !!session?.ai?.vision
   const [draft, setDraft] = useState(() => rows.map(tryLocal))
+  const [pickedKind, setPickedKind] = useState<Record<number, FigureKind>>({})
   const [error, setError] = useState(''),
     [busy, setBusy] = useState(false)
   const [mode, setMode] = useState(draft.some(item=>item.figure) ? '题图组件变式 · 数据与答案同步生成' : '本地变式')
-  const figures = useMemo(() => draft.map(item => item.figure ? textPage(item.prompt, item.figure).url : ''), [draft])
+  const figures = useMemo(
+    () =>
+      draft.map((item) => {
+        if (!item.figure) return ''
+        try {
+          return textPage(item.prompt, item.figure).url
+        } catch {
+          return ''
+        }
+      }),
+    [draft],
+  )
   const [previewImg, setPreviewImg] = useState<{ src: string; title: string }>()
   useEffect(() => {
     if (automatic) generate()
@@ -142,7 +154,14 @@ function Mini({ rows, close, build }: { rows: Entry[]; close: () => void; build:
                 disabled={busy}
                 onClick={() => {
                   try {
-                    replace(i, generateLocal(r))
+                    const chosen = pickedKind[i]
+                    const next = chosen
+                      ? r.subject === '英语'
+                        ? diagramVariation('Look at the picture. 看图写单词。', '', '英语', true) ||
+                          generateLocal(r)
+                        : createFigureVariant(chosen, r.prompt + ' ' + (r.ai?.topic || ''))
+                      : generateLocal(r)
+                    replace(i, next)
                     setError('')
                   } catch (e) {
                     setError((e as Error).message)
@@ -155,8 +174,14 @@ function Mini({ rows, close, build }: { rows: Entry[]; close: () => void; build:
             </div>
             {visualRow(r) && <label style={{display:'flex',alignItems:'center',gap:8,margin:'8px 0'}}>
               <span>绘图题型</span>
-              <select aria-label={'绘图题型 '+(i+1)} value="" disabled={busy} onChange={(e)=>{
-                const k=e.target.value as FigureKind
+              <select aria-label={'绘图题型 '+(i+1)} value={pickedKind[i] || ''} disabled={busy} onChange={(e)=>{
+                const k=e.target.value as FigureKind | ''
+                setPickedKind((prev) => {
+                  const nextMap = { ...prev }
+                  if (k) nextMap[i] = k
+                  else delete nextMap[i]
+                  return nextMap
+                })
                 if(k) {
                   const next = r.subject==='英语' ? diagramVariation('Look at the picture. 看图写单词。', '', '英语', true) : createFigureVariant(k,r.prompt+' '+(r.ai?.topic||''))
                   if(next){replace(i,next);setError('')}

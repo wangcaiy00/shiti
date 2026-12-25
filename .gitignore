@@ -13,3 +13,4 @@ sites/
 *.sqlite*
 Shiti.html
 *.zip
+.idea/

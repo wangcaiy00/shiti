@@ -200,7 +200,18 @@ export function drawCrop(
     ih = img.naturalHeight,
     w = ctx.canvas.width,
     h = ctx.canvas.height
+  ctx.save()
+  if (q.polygon?.length === 4) {
+    ctx.beginPath()
+    q.polygon.forEach(([x,y],i) => {
+      const px=(x-q.x)*w/q.w,py=(y-q.y)*h/q.h
+      if(i===0) ctx.moveTo(px,py); else ctx.lineTo(px,py)
+    })
+    ctx.closePath()
+    ctx.clip()
+  }
   ctx.drawImage(img, q.x * iw, q.y * ih, q.w * iw, q.h * ih, 0, 0, w, h)
+  ctx.restore()
   if (clean) {
     const pixels = ctx.getImageData(0, 0, w, h),
       d = pixels.data
@@ -272,7 +283,7 @@ export async function questionCanvas(pages: Page[], q: Question, clean: boolean)
   let y = 0
   for (const row of rows) {
     const img = await imageOf(row.page.url)
-    const region = cropCanvas(img, { ...q, ...row.rect, masks: row.masks || [] }, clean)
+    const region = cropCanvas(img, { ...q, ...row.rect, polygon: row.rect.polygon, masks: row.masks || [] }, clean)
     ctx.drawImage(region, 0, y, row.width * scale, row.height * scale)
     y += (row.height + 12) * scale
     region.width = 1

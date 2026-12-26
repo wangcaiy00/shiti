@@ -21,6 +21,7 @@ import {
   alignQuestionBoxes,
   tightenNumberedTextRows,
   boundDiagramSections,
+  perspectiveRegions,
   inspectBoxRedInk,
   cleanCompare,
 } from './ocr-locate.mjs'
@@ -1123,7 +1124,7 @@ export async function grade(config, image, { mode = 'graded', pageBudgetMs } = {
     delete q.material
     delete q.answerBox
   }
-  return decidePage(config, page, mode)
+  return decidePage(config, page, mode, {prepared,spans})
 }
 
 export function sameAnswerReading(a,b) {
@@ -1218,7 +1219,7 @@ export function corroboratedSubsetError(q,children,facts=[]) {
   }
   return null
 }
-export async function decidePage(config, page, mode) {
+export async function decidePage(config, page, mode, {prepared,spans}={}) {
   const homework = mode === 'homework'
   const pending = []
   const contradictory = []
@@ -1387,6 +1388,7 @@ export async function decidePage(config, page, mode) {
     }
   }
 
+  if(prepared)perspectiveRegions(page.items,spans,prepared.width,prepared.height,prepared.angleDeg)
   const pageHasMarks = page.items.some((q) => ['cross', 'tick'].includes(q.mark))
   for (const q of page.items) {
     q.verdict = 'review'

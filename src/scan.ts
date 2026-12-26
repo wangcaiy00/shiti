@@ -66,7 +66,7 @@ function toQuestion(ai: Reading, page: number, homework: boolean, prior?: Questi
     (['x', 'y', 'w', 'h'] as const).some((k) => old.rect && old.rect[k] !== prior[k])
   ) {
     const { x, y, w, h, masks } = prior
-    Object.assign(next, { x, y, w, h, masks, adjusted: true })
+    Object.assign(next, { x, y, w, h, polygon: prior.polygon, masks, adjusted: true })
     next.parts = parts?.map((p) => prior.parts?.find((r) => r.page === p.page && r.role === p.role) || p)
   }
   return next

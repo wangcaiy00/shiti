@@ -8,13 +8,13 @@ import { hasLegacyPaperLayout, hasLegacyFigureCrop, markLegacyFigureCrop } from 
 import { groupPages } from './grouping.mjs'
 import { structured } from './vision.mjs'
 import { boundaryPlans } from './structure.mjs'
-import { compositeCrop, questionRect } from './crop.mjs'
+import { compositeCrop, questionRect, polygonCrop } from './crop.mjs'
 import { grade, gradeBoundary, checkedVariants } from './grading.mjs'
 import { variations, requireThat as check } from './deepseek.mjs'
 
 const hash = (value) => createHash('sha256').update(value).digest('hex')
 const validId = (x) => typeof x === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(x)
-const SCAN_VERSION = 14
+const SCAN_VERSION = 15
 const inFlight = new Map()
 function manuallyCorrect(q, decisions) {
   return (
@@ -489,7 +489,8 @@ export function local(db, owner, model, limit) {
           q.verdict = 'review'
           q.basis = '未定位到清晰笔迹，请核对题框'
         }
-        q.rect = { x: left / width, y: top / height, w: w / width, h: h / height }
+        q.rect = { x: left / width, y: top / height, w: w / width, h: h / height, ...(q.polygon?{polygon:q.polygon}:{}) }
+        delete q.polygon
         q.id = randomUUID()
         // In homework grading mode, wait for parent confirmation before inserting into 错题本
         // so one-click manual overrides never pollute 错题本.
@@ -499,11 +500,7 @@ export function local(db, owner, model, limit) {
             crops.push({ q, ...(await compositeCrop(regions)) })
             continue
           }
-          const crop = await image
-            .clone()
-            .extract({ left, top, width: w, height: h })
-            .jpeg({ quality: 94 })
-            .toBuffer()
+          const crop = await polygonCrop(image,{left,top,width:w,height:h},q.rect.polygon)
           crops.push({ q, w, h, crop })
         }
       }

@@ -122,3 +122,16 @@ export async function compositeCrop(regions) {
     .toBuffer({ resolveWithObject: true })
   return { crop: data, w: info.width, h: info.height }
 }
+
+/** Mask the bounding rectangle with its source-page polygon, keeping adjacent
+ * slanted rows out of the saved wrong-question picture. */
+export async function polygonCrop(image,rect,polygon){
+  const {width:W,height:H}=await image.metadata()
+  const {left,top,width,height}=rect
+  const crop=image.clone().extract({left,top,width,height})
+  if(!Array.isArray(polygon)||polygon.length!==4||polygon.some(p=>!Array.isArray(p)||p.length!==2||p.some(v=>!Number.isFinite(v)||v<0||v>1)))return crop.jpeg({quality:94}).toBuffer()
+  const points=polygon.map(([x,y])=>[(x*W-left).toFixed(2),(y*H-top).toFixed(2)].join(',')).join(' ')
+  const mask=Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="'+width+'" height="'+height+'"><polygon fill="white" points="'+points+'"/></svg>')
+  const masked=await crop.ensureAlpha().composite([{input:mask,blend:'dest-in'}]).png().toBuffer()
+  return sharp(masked).flatten({background:'#ffffff'}).jpeg({quality:94}).toBuffer()
+}

@@ -2841,3 +2841,15 @@ main {
   width: 17px;
   height: 17px;
 }
+
+/* Tilted rows keep the original-page quadrilateral. The enclosing rectangle
+   is for positioning/resize only, not the visible selection or hit target. */
+.board .qbox.perspective-box { border-color:transparent; background:transparent; pointer-events:none; }
+.board .qbox.perspective-box .perspective-outline { position:absolute; inset:0; width:100%; height:100%; overflow:visible; pointer-events:none; }
+.board .qbox.perspective-box .perspective-outline polygon { fill:transparent; stroke:transparent; stroke-width:2; pointer-events:all; }
+.board .qbox.perspective-box.focused .perspective-outline polygon { stroke:#165cfa; fill:#336dff10; }
+.board .qbox.perspective-box.verdict-right.focused .perspective-outline polygon { stroke:#29875a; fill:#29875a10; }
+.board .qbox.perspective-box.verdict-wrong.focused .perspective-outline polygon { stroke:#d74336; fill:#d7433610; }
+.board .qbox.perspective-box.verdict-review.focused .perspective-outline polygon { stroke:#be8022; fill:#be802210; }
+.board .qbox.perspective-box b, .board .qbox.perspective-box span { pointer-events:auto; }
+.board.manual .qbox.perspective-box .perspective-outline polygon, .board.manual .qbox.perspective-box b, .board.manual .qbox.perspective-box span { pointer-events:none; }

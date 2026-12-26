@@ -273,8 +273,14 @@ function Board({
     if (mode === 'draw') {
       setDraft((d) => d && { ...d, ...rectangle(start, pt) })
     } else if (q) {
+      function changedRect(rect: Rect) {
+        const polygon=q!.polygon?.map(([x,y])=>[
+          rect.x+(x-q!.x)*rect.w/q!.w,rect.y+(y-q!.y)*rect.h/q!.h
+        ] as [number,number])
+        return {...q!,...rect,polygon}
+      }
       if (mode === 'move')
-        setDraft({ ...q, x: clamp(q.x + dx, 0, 1 - q.w), y: clamp(q.y + dy, 0, 1 - q.h) })
+        setDraft(changedRect({ x: clamp(q.x + dx, 0, 1 - q.w), y: clamp(q.y + dy, 0, 1 - q.h), w:q.w,h:q.h }))
       else {
         const minW = Math.min(q.w, 18 / box.width),
           minH = Math.min(q.h, 14 / box.height)
@@ -282,7 +288,7 @@ function Board({
         const y = mode.includes('n') ? clamp(q.y + dy, 0, q.y + q.h - minH) : q.y
         const r = mode.includes('e') ? clamp(q.x + q.w + dx, q.x + minW, 1) : q.x + q.w
         const b = mode.includes('s') ? clamp(q.y + q.h + dy, q.y + minH, 1) : q.y + q.h
-        setDraft({ ...q, x, y, w: r - x, h: b - y })
+        setDraft(changedRect({ x, y, w: r - x, h: b - y }))
       }
     }
   }
@@ -321,12 +327,12 @@ function Board({
       if (draft.page === page) change({ ...draft, adjusted: true })
       else {
         const q = exam.questions.find((q) => q.id === draft.id)!
-        const { x, y, w, h } = draft
+        const { x, y, w, h, polygon } = draft
         change({
           ...q,
           adjusted: true,
           parts: q.parts?.map((p) =>
-            p.page === page && p.role === 'continuation' ? { ...p, rect: { x, y, w, h } } : p,
+            p.page === page && p.role === 'continuation' ? { ...p, rect: { x, y, w, h, polygon } } : p,
           ),
         })
       }
@@ -372,6 +378,15 @@ function Board({
           const stamp =
             verdict === 'right' ? '✓' : verdict === 'wrong' ? '✗' : verdict === 'review' ? '?' : ''
           const boxRect = draft?.id === q.id ? draft : rect
+          const polygon=boxRect.polygon?.length===4?boxRect.polygon:undefined
+          const points=polygon?.map(([x,y])=>[((x-boxRect.x)/boxRect.w)*100,((y-boxRect.y)/boxRect.h)*100])
+          const handlePoints: Record<string,number[]> = points ? {
+            nw:points[0],ne:points[1],se:points[2],sw:points[3],
+            n:[(points[0][0]+points[1][0])/2,(points[0][1]+points[1][1])/2],
+            e:[(points[1][0]+points[2][0])/2,(points[1][1]+points[2][1])/2],
+            s:[(points[2][0]+points[3][0])/2,(points[2][1]+points[3][1])/2],
+            w:[(points[3][0]+points[0][0])/2,(points[3][1]+points[0][1])/2],
+          } : {}
           return [
             highlight,
             <div
@@ -380,13 +395,16 @@ function Board({
               data-mode={!readOnly && active ? 'move' : 'pick'}
               data-id={q.id}
               className={
-                'qbox' +
+                'qbox' + (polygon ? ' perspective-box' : '') +
                 (active ? ' focused' : '') +
                 (boxRect.y < 0.045 ? ' near-top' : '') +
                 (verdict ? ' verdict-' + verdict : q.selected ? '' : ' ignored')
               }
             >
-              <b data-mode="pick" data-id={q.id} title="点击选中题目，手机双点查看分析">
+              {points && <svg className="perspective-outline" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+                <polygon points={points.map(p=>p.join(',')).join(' ')} vectorEffect="non-scaling-stroke" />
+              </svg>}
+              <b style={points?{left:points[0][0]+'%',top:points[0][1]+'%'}:undefined} data-mode="pick" data-id={q.id} title="点击选中题目，手机双点查看分析">
                 {numText}
                 {stamp && <em className="qstamp">{stamp}</em>}
               </b>
@@ -398,6 +416,7 @@ function Board({
                     className={d.length === 1 ? 'edge edge-' + d : d}
                     data-id={q.id}
                     data-mode={d}
+                    style={handlePoints[d]?{left:handlePoints[d][0]+'%',top:handlePoints[d][1]+'%',right:'auto',bottom:'auto',transform:'translate(-50%,-50%)'}:undefined}
                   />
                 ))}
             </div>,

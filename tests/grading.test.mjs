@@ -348,7 +348,7 @@ test('scan cache automatically upgrades legacy v1 scans and supports explicit re
     1,
   )
   const first = await a.scan(body)
-  assert.equal(first.version, 14)
+  assert.equal(first.version, 15)
   assert.equal(
     JSON.parse(db.prepare('SELECT result FROM scans').get().result).byMode.homework.items[0].id,
     'prior',
@@ -824,4 +824,31 @@ test('dense numbered fill-in rows use centres and keep next stem out of the crop
   assert.ok(items[2].box[1]>items[1].box[3])
   assert.ok(items[2].box[3]>517&&items[2].box[3]<545)
   assert.ok(items[3].box[1]>items[2].box[3])
+})
+test('slanted judgement rows become separate quadrilaterals with matched right-column answers',async()=>{
+  const {perspectiveRegions}=await import('../server/ocr-locate.mjs')
+  const items=['一共有三个苹果。','一个正方形有四条边。','三乘以五等于十五。'].map((prompt,i)=>({sourceNumber:String(i+1),prompt,student:i===1?'×':'√',box:[90,180+i*32,930,245+i*32],_levelBox:[90,180+i*32,930,245+i*32]}))
+  const spans=items.flatMap((q,i)=>[
+    {l:110,r:400,t:190+i*32,b:220+i*32,text:(i+1)+'.'+q.prompt,angleDeg:-2},
+    {l:820,r:875,t:175+i*32,b:205+i*32,text:i===1?'(X)':'(√)'}
+  ])
+  perspectiveRegions(items,spans,1200,1600,3)
+  assert.ok(items.every(q=>q.polygon?.length===4))
+  for(let i=1;i<items.length;i++){
+    assert.ok(items[i-1].polygon[3][1]<items[i].polygon[0][1])
+    assert.ok(items[i-1].polygon[2][1]<items[i].polygon[1][1])
+  }
+  assert.ok(items[0].polygon[0][1]-items[0].polygon[1][1]>.02)
+  const unmatched=items.map(({polygon,...q})=>q)
+  perspectiveRegions(unmatched,spans.slice(0,-1),1200,1600,3)
+  assert.ok(unmatched.every(q=>!q.polygon))
+})
+test('cropping a slanted question masks ink from the neighbouring row',async()=>{
+  const sharp=(await import('sharp')).default
+  const {polygonCrop}=await import('../server/crop.mjs')
+  const image=sharp({create:{width:100,height:100,channels:3,background:'#ff0000'}})
+  const bytes=await polygonCrop(image,{left:0,top:0,width:100,height:100},[[0,.4],[1,0],[1,.6],[0,1]])
+  const pixels=await sharp(bytes).raw().toBuffer()
+  assert.ok([...pixels.subarray(0,3)].every(x=>x>=245))
+  assert.ok(pixels[5050*3]>=240&&pixels[5050*3+1]<15)
 })

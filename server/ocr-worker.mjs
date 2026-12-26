@@ -98,6 +98,7 @@ async function detect(rgb, W, H) {
     if (n < 10 || sum / n < 0.47 || b - t < 2 || r - l < 2) continue
     const rwPx = (r - l + 1) * sxScale,
       rhPx = (b - t + 1) * syScale
+    let lineAngle=null
     if (rwPx > rhPx * 3.5 && rwPx > W * 0.14) {
       const cx = (sx / n) * sxScale,
         cy = (sy / n) * syScale
@@ -113,12 +114,13 @@ async function detect(rgb, W, H) {
         m11 += dx * dy
       }
       const deg = (0.5 * Math.atan2(2 * m11, m20 - m02) * 180) / Math.PI
-      if (Math.abs(deg) <= 12) angles.push({ deg, weight: rwPx })
+      if (Math.abs(deg) <= 12) {angles.push({ deg, weight: rwPx });lineAngle=deg}
     }
     const pad = (0.75 * (b - t) * (r - l)) / (b - t + r - l)
     const x = Math.max(0, l - pad),
       y = Math.max(0, t - pad)
     boxes.push({
+      angleDeg: lineAngle,
       x: x * sxScale,
       y: y * syScale,
       w: (Math.min(mw, r + pad + 1) - x) * sxScale,
@@ -194,6 +196,7 @@ async function recognize(rgb, W, H, boxes) {
       r: ((x0 + rw) * 1000) / W,
       b: ((y0 + rh) * 1000) / H,
       text: str.trim(),
+      angleDeg: box.angleDeg,
     })
   }
   return spans

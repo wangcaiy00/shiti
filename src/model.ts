@@ -35,6 +35,7 @@ export interface Page {
   height: number
 }
 export interface Rect {
+  polygon?: [number, number][]
   x: number
   y: number
   w: number

@@ -871,3 +871,118 @@ export function boundDiagramSections(items,spans,W,H,angleDeg=0){
     q._levelBox=level;q.box=rect;q._tightRow=true
   }
 }
+
+/** Recover a page-coordinate quadrilateral for dense printed rows. The page
+ * rotation only removes the average skew; the residual slope changes down a
+ * photographed workbook page. Keep a rectangle fallback when evidence is
+ * incomplete, and never change a grading verdict from this geometry. */
+export function perspectiveRegions(items,spans,W,H,angleDeg=0){
+  if(!spans?.length||!W||!H)return
+  const cx=s=>(s.l+s.r)/2,cy=s=>(s.t+s.b)/2
+  const slope=s=>Math.tan((s.angleDeg||0)*Math.PI/180)*W/H
+  const at=(s,x,k=slope(s))=>cy(s)+(x-cx(s))*k
+  const mark=q=>/^[√✓✔×✕✖]$/.test(String(q.student||'').trim())
+  const heading=s=>isSectionHeader(s.text)
+  const anchor=(q)=>{
+    if(!/^\d{1,2}$/.test(q.sourceNumber||'')||q.material||q.flow||q.parts?.length||q._oralGrid)return null
+    const p=cleanCompare(String(q.prompt||'').replace(/^\s*(?:判断|填空)[：:]\s*/,'').split('\n')[0])
+    if(p.length<6)return null
+    const box=q._levelBox||q.box
+    const candidates=spans.filter(s=>s.l>65&&s.l<310&&s.r-s.l>80&&Math.abs(cy(s)-(box[1]+box[3])/2)<135&&!heading(s))
+      .map(s=>{
+        const m=String(s.text).normalize('NFKC').match(/^\s*(\d{1,2})[.、]\s*(.*)$/)
+        if(m&&m[1]!==q.sourceNumber)return null
+        const raw=m?m[2]:s.text.replace(/^\s*[.、]\s*/,'');const txt=cleanCompare(raw);const withoutAnswers=cleanCompare(raw.normalize('NFKC').replace(/\([^)]*\)/g,''))
+        const sim=Math.max(charOverlap(txt.slice(0,Math.min(20,p.length)),p.slice(0,28)),m?.[1]===String(q.sourceNumber)&&(txt.slice(0,5)===p.slice(0,5)||withoutAnswers.slice(0,6)===p.slice(0,6))?0.9:0)
+        return sim>=(m?.[1]===String(q.sourceNumber)?0.65:0.88)?{s,sim}:null
+      }).filter(Boolean).sort((a,b)=>b.sim-a.sim||Math.abs(cy(a.s)-box[1])-Math.abs(cy(b.s)-box[1]))
+    return candidates.length?{q,s:candidates[0].s,judgment:mark(q)}:null
+  }
+  const rad=-angleDeg*Math.PI/180,cos=Math.cos(rad),sin=Math.sin(rad)
+  function point(x,y){
+    const dx=(x-500)*W/1000,dy=(y-500)*H/1000
+    return [Math.max(0,Math.min(1,.5+(dx*cos-dy*sin)/W)),Math.max(0,Math.min(1,.5+(dx*sin+dy*cos)/H))]
+  }
+  function install(q,l,r,top,bottom){
+    if(r-l<90||bottom(l)-top(l)<9||bottom(r)-top(r)<9)return
+    const polygon=[point(l,top(l)),point(r,top(r)),point(r,bottom(r)),point(l,bottom(l))]
+    const xs=polygon.map(x=>x[0]),ys=polygon.map(x=>x[1])
+    q.polygon=polygon;q.box=[Math.floor(Math.min(...xs)*1000),Math.floor(Math.min(...ys)*1000),Math.ceil(Math.max(...xs)*1000),Math.ceil(Math.max(...ys)*1000)]
+    q.grounded=true;q._tightRow=true
+  }
+  const candidates=items.map(anchor)
+  const groups=[]
+  for(let i=0;i<candidates.length;){
+    const a=candidates[i]
+    if(!a||a.q.diagram||(!a.judgment&&!/[（(]\s*[）)]|□|○/.test(a.q.prompt))){i++;continue}
+    const g=[a];let j=i+1
+    while(j<candidates.length){
+      const b=candidates[j],prev=g.at(-1)
+      if(!b||b.q.diagram||b.judgment!==a.judgment||(!b.judgment&&!/[（(]\s*[）)]|□|○/.test(b.q.prompt))||Number(b.q.sourceNumber)!==Number(prev.q.sourceNumber)+1||cy(b.s)<=cy(prev.s)||cy(b.s)-cy(prev.s)>115)break
+      g.push(b);j++
+    }
+    if(g.length>=2)groups.push(g)
+    i=j
+  }
+  for(const g of groups){
+    if(Math.abs(angleDeg)<1.2&&g.every(a=>Math.abs(a.s.angleDeg||0)<1.2))continue
+    if(g[0].judgment){
+      const from=cy(g[0].s),to=cy(g.at(-1).s)
+      const marks=spans.filter(s=>s.l>700&&s.r-s.l<145&&cy(s)>=from-45&&cy(s)<=to+45&&/^[（(]?\s*[×Xx√✓✔VWwv对错]\s*[)）]?$/.test(String(s.text).trim())).sort((a,b)=>cy(a)-cy(b))
+      if(marks.length!==g.length||marks.some((s,i)=>Math.abs(cy(s)-cy(g[i].s))>45||cx(s)-cx(g[i].s)<260))continue
+      const center=g.map((a,i)=>{const m=marks[i],k=(cy(m)-cy(a.s))/(cx(m)-cx(a.s));return x=>at(a.s,x,k)})
+      const left=Math.max(20,Math.min(...g.map(a=>a.s.l))-12),right=Math.min(985,Math.max(...marks.map(s=>s.r))+6)
+      // Reject a mismatched pair: boundaries must be ordered on both sides.
+      if(center.slice(1).some((f,i)=>[left,right].some(x=>f(x)-center[i](x)<13||f(x)-center[i](x)>55)))continue
+      for(let i=0;i<g.length;i++){
+        const current=center[i],previous=center[i-1],next=center[i+1]
+        const top=x=>previous?(previous(x)+current(x))/2+0.45:current(x)-Math.min(18,(next(x)-current(x))/2)
+        const bottom=x=>next?(current(x)+next(x))/2-0.45:current(x)+Math.min(18,(current(x)-previous(x))/2)
+        install(g[i].q,left,right,top,bottom)
+      }
+      continue
+    }
+    // Use the local printed-line slope, not the detector's tall padded AABB.
+    // Assign intervening ink lines to the same question until the next printed
+    // numbered anchor (or section header), retaining multiline answers.
+    const rows=g.map((a,i)=>{
+      const k=slope(a.s),y=at(a.s,500,k)
+      const next=g[i+1],stop=next?at(next.s,500):Math.min(y+100,...spans.filter(s=>heading(s)&&at(s,500)>y+12).map(s=>at(s,500)))
+      const hits=spans.filter(s=>{
+        if(s===a.s)return true
+        if(s.l<70||s.r>980||s.r-s.l<50||heading(s))return false
+        const v=at(s,500,k)
+        return v>=y-9&&v<stop-7&&!g.some(other=>other!==a&&other.s===s)
+      })
+      const last=Math.max(y,...hits.map(s=>at(s,500,k)))
+      return {a,k,y,last,stop,hits}
+    })
+    const firstAt=items.indexOf(g[0].q),prior=candidates[firstAt-1]
+    if(prior?.q.diagram&&Number(prior.q.sourceNumber)+1===Number(g[0].q.sourceNumber)){
+      const first=rows[0],a=prior.s,k=slope(a),y=at(a,500,k),stop=first.y
+      if(stop-y>65&&stop-y<320){
+        const hits=spans.filter(x=>x.l>65&&x.r<980&&!heading(x)&&at(x,500,k)>=y-10&&at(x,500,k)<stop-8)
+        const priorBox=prior.q._levelBox||prior.q.box
+        const l=Math.max(15,Math.min(priorBox[0],...hits.map(x=>x.l))-4),r=Math.min(985,Math.max(priorBox[2],...hits.map(x=>x.r))+8)
+        // The next text row's own top line supplies the lower boundary.
+        // Preserve all drawing and answer ink before that line.
+        const last=Math.max(y,...hits.map(x=>at(x,500,k)))
+        const finish=Math.min(stop-17,(last+stop)/2-0.5)
+        const top=x=>y-17+(x-500)*k
+        const bottom=x=>finish+(x-500)*first.k
+        if(finish-y>45)install(prior.q,l,r,top,bottom)
+      }
+    }
+    for(let i=0;i<rows.length;i++){
+      const row=rows[i],previous=rows[i-1],next=rows[i+1],{a,k,y,last,stop,hits}=row
+      if(last-y>95||stop-last<8)continue
+      const l=Math.max(20,Math.min(a.s.l,...hits.map(s=>s.l))-12),r=Math.min(985,Math.max(a.s.r,...hits.map(s=>s.r))+12)
+      const start=previous?Math.max(y-16,(previous.last+y)/2+0.5):y-16
+      const finish=Math.min(last+16,(last+stop)/2-0.5)
+      if(finish-start<13)continue
+      const topSlope=previous?(previous.k+k)/2:k
+      const bottomSlope=next?(k+next.k)/2:k
+      install(a.q,l,r,x=>start+(x-500)*topSlope,x=>finish+(x-500)*bottomSlope)
+    }
+  }
+}

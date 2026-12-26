@@ -30,8 +30,9 @@ export function questionRect(q, items, gray, width, height) {
   if (q.grounded) {
     const left = Math.max(0, Math.floor(((l - 6) * width) / 1000))
     const right = Math.min(width, Math.ceil(((r + 6) * width) / 1000))
-    const top = Math.max(0, Math.floor(((t - 3) * height) / 1000))
-    const bottom = Math.min(height, Math.ceil(((b + 3) * height) / 1000))
+    const py=q._tightRow||q.topic==='口算'?0:3
+    const top = Math.max(0, Math.floor(((t - py) * height) / 1000))
+    const bottom = Math.min(height, Math.ceil(((b + py) * height) / 1000))
     const w = Math.max(1, right - left),
       h = Math.max(1, bottom - top)
     // Check interior 90% width so outer table borders don't mask a truly blank crop.

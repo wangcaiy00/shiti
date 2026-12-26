@@ -348,7 +348,7 @@ test('scan cache automatically upgrades legacy v1 scans and supports explicit re
     1,
   )
   const first = await a.scan(body)
-  assert.equal(first.version, 13)
+  assert.equal(first.version, 14)
   assert.equal(
     JSON.parse(db.prepare('SELECT result FROM scans').get().result).byMode.homework.items[0].id,
     'prior',
@@ -802,4 +802,26 @@ test('recognition deadline includes slow API time and stops retrying on timeout'
   assert.equal(calls,1)
   await assert.rejects(complete({...cfg,deadlineAt:Date.now()-1},[{role:'user',content:'test'}]),/预算/)
   assert.equal(calls,1)
+})
+test('dense numbered fill-in rows use centres and keep next stem out of the crop', async()=>{
+  const {tightenNumberedTextRows}=await import('../server/ocr-locate.mjs')
+  const items=[
+    {sourceNumber:'3',prompt:'小红有24本故事书，每人分4本，能分给（ ）人。',box:[80,404,790,465],_levelBox:[80,404,790,465]},
+    {sourceNumber:'4',prompt:'240÷□，要使商是最小的两位数，□里应填（ ）。',box:[80,440,790,490],_levelBox:[80,440,790,490]},
+    {sourceNumber:'5',prompt:'四件上衣和三条裤子，如果搭配成一套，可以有（ ）种搭配方法。',box:[80,469,790,543],_levelBox:[80,469,790,543]},
+    {sourceNumber:'6',prompt:'一箱有6个苹果，8箱一共有（ ）个苹果。',box:[80,524,790,570],_levelBox:[80,524,790,570]}
+  ]
+  const spans=[
+    {l:85,r:710,t:416,b:453,text:'3.小红有24本故事书，每人分4本，能分给(6)人。'},
+    {l:85,r:660,t:446,b:480,text:'4.240÷□，要使商是最小的两位数，□里应填(24)。'},
+    {l:85,r:790,t:477,b:505,text:'5.四件上衣和三条裤子，如果搭配成一套，'},
+    {l:110,r:420,t:504,b:530,text:'可以有(12)种搭配方法。'},
+    {l:85,r:650,t:531,b:559,text:'6.一箱有6个苹果，8箱一共有(48)个苹果。'}
+  ]
+  tightenNumberedTextRows(items,spans,1800,2400)
+  assert.ok(items[1].box[1]>448)
+  assert.ok(items[1].box[3]<478)
+  assert.ok(items[2].box[1]>items[1].box[3])
+  assert.ok(items[2].box[3]>517&&items[2].box[3]<545)
+  assert.ok(items[3].box[1]>items[2].box[3])
 })

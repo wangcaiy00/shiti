@@ -100,7 +100,9 @@ export function findOralGrid(page, spans) {
     // Bounding text detectors can overlap slightly. Split adjacent rows
     // at the midpoint of their centers to keep each answer on its own row.
     if(previous)c.box[1]=Math.round(((previous.s.t+previous.s.b)/2+(c.s.t+c.s.b)/2)/2)
+    else if(next)c.box[1]=Math.max(header.b,Math.round((3*center([c.s.l,c.s.t,c.s.r,c.s.b])-center([next.s.l,next.s.t,next.s.r,next.s.b]))/2))
     if(next)c.box[3]=Math.round((center([c.s.l,c.s.t,c.s.r,c.s.b])+center([next.s.l,next.s.t,next.s.r,next.s.b]))/2)
+    else if(previous)c.box[3]=Math.min(bottom,Math.round((3*center([c.s.l,c.s.t,c.s.r,c.s.b])-center([previous.s.l,previous.s.t,previous.s.r,previous.s.b]))/2))
     if(c.box[3]<=c.box[1]||c.box[2]<=c.box[0])return null
     const originals=group.filter(q=>extractItems(q).includes(c.k))
     const first=originals.length===1?firstReading(originals[0],extractItems(originals[0]),c.k):''

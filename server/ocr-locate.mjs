@@ -24,96 +24,67 @@ function findOcrAssets() {
   return null
 }
 
-let worker = null
-let nextId = 1
-const pending = new Map()
-let idleTimer = null
-
-function scheduleIdle() {
-  if (idleTimer) clearTimeout(idleTimer)
-  idleTimer = setTimeout(() => {
-    if (!pending.size && worker) {
-      worker.terminate().catch(() => {})
-      worker = null
-    }
-  }, 120000)
-  idleTimer.unref()
+const OCR_POOL_SIZE=2
+const WORKER_JOB_TIMEOUT_MS=45000
+let nextId=1
+const slots=Array.from({length:OCR_POOL_SIZE},()=>({worker:null,pending:new Map(),idleTimer:null,queue:Promise.resolve(),load:0}))
+function scheduleIdle(slot){
+  if(slot.idleTimer)clearTimeout(slot.idleTimer)
+  slot.idleTimer=setTimeout(()=>{
+    if(!slot.load&&!slot.pending.size&&slot.worker){const w=slot.worker;slot.worker=null;w.terminate().catch(()=>{})}
+  },120000)
+  slot.idleTimer.unref()
 }
-
-function getWorker() {
-  if (worker) return worker
-  const assets = findOcrAssets()
-  if (!assets) return null
-  const w = new Worker(new URL('./ocr-worker.mjs', import.meta.url), { workerData: assets })
-  w.on('message', (msg) => {
-    const job = pending.get(msg.id)
-    if (!job) return
-    pending.delete(msg.id)
-    if (!pending.size) {
-      w.unref()
-      scheduleIdle()
-    }
-    if (msg.ok) job.resolve(msg.result)
-    else job.reject(new Error(msg.error || 'OCR worker failed'))
+function getWorker(slot){
+  if(slot.worker)return slot.worker
+  const assets=findOcrAssets()
+  if(!assets)return null
+  const w=new Worker(new URL('./ocr-worker.mjs',import.meta.url),{workerData:assets})
+  w.on('message',msg=>{
+    const job=slot.pending.get(msg.id)
+    if(!job||job.worker!==w)return
+    slot.pending.delete(msg.id)
+    if(!slot.pending.size){w.unref();scheduleIdle(slot)}
+    if(msg.ok)job.resolve(msg.result)
+    else job.reject(new Error(msg.error||'OCR worker failed'))
   })
-  const failAll = (err) => {
-    for (const job of pending.values()) job.reject(err)
-    pending.clear()
-    if (worker === w) worker = null
+  const failAll=err=>{
+    for(const [id,job] of slot.pending)if(job.worker===w){slot.pending.delete(id);job.reject(err)}
+    if(slot.worker===w)slot.worker=null
   }
-  w.on('error', failAll)
-  w.on('exit', (code) => {
-    if (pending.size) failAll(new Error('OCR worker exited ' + code))
-    if (worker === w) worker = null
-  })
-  // Must be called AFTER attaching listeners, because adding a 'message' listener calls ref().
+  w.on('error',failAll)
+  w.on('exit',code=>failAll(new Error('OCR worker exited '+code)))
   w.unref()
-  worker = w
+  slot.worker=w
   return w
 }
-
-let workerQueue = Promise.resolve()
-const WORKER_JOB_TIMEOUT_MS = 45000
-
-function callWorker(payload, deadlineAt) {
-  const run = () => {
+function callWorker(payload,deadlineAt){
+  const slot=slots.reduce((a,b)=>a.load<=b.load?a:b)
+  slot.load++
+  const run=()=>{
     if(Number.isFinite(deadlineAt)&&Date.now()>=deadlineAt)return Promise.resolve(null)
-    const w = getWorker()
-    if (!w) return Promise.resolve(null)
-    if (idleTimer) clearTimeout(idleTimer)
+    const w=getWorker(slot)
+    if(!w)return Promise.resolve(null)
+    if(slot.idleTimer)clearTimeout(slot.idleTimer)
     w.ref()
-    const id = nextId++
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        if (!pending.delete(id)) return
-        if (worker === w) worker = null
-        w.terminate().catch(() => {})
+    const id=nextId++
+    return new Promise((resolve,reject)=>{
+      const timer=setTimeout(()=>{
+        if(!slot.pending.delete(id))return
+        if(slot.worker===w)slot.worker=null
+        w.terminate().catch(()=>{})
         reject(new Error('OCR worker timeout'))
-      }, Math.max(1,Math.min(WORKER_JOB_TIMEOUT_MS,Number.isFinite(deadlineAt)?deadlineAt-Date.now():WORKER_JOB_TIMEOUT_MS)))
+      },Math.max(1,Math.min(WORKER_JOB_TIMEOUT_MS,Number.isFinite(deadlineAt)?deadlineAt-Date.now():WORKER_JOB_TIMEOUT_MS)))
       timer.unref()
-      pending.set(id, {
-        resolve: (v) => {
-          clearTimeout(timer)
-          resolve(v)
-        },
-        reject: (e) => {
-          clearTimeout(timer)
-          reject(e)
-        },
-      })
-      // Send a copy so caller's buffer remains readable on main thread
-      const copy = new Uint8Array(payload.rgb).buffer
-      w.postMessage({ ...payload, id, rgb: copy }, [copy])
+      slot.pending.set(id,{worker:w,resolve:v=>{clearTimeout(timer);resolve(v)},reject:e=>{clearTimeout(timer);reject(e)}})
+      const copy=new Uint8Array(payload.rgb).buffer
+      w.postMessage({...payload,id,rgb:copy},[copy])
     })
   }
-  const job = workerQueue.then(run, run)
-  workerQueue = job.then(
-    () => {},
-    () => {},
-  )
+  const job=slot.queue.then(run,run)
+  slot.queue=job.then(()=>{},()=>{}).finally(()=>{slot.load--; if(!slot.load)scheduleIdle(slot)})
   return job
 }
-
 export function isRedPixel(r, g, b) {
   return r > 70 && r - g > Math.max(18, r * 0.12) && r - b > Math.max(14, r * 0.09)
 }
@@ -807,4 +778,96 @@ export function alignQuestionBoxes(items, spans, W, H, angleDeg = 0) {
     const levelBox = [Math.round(left), Math.round(top), Math.round(right), Math.round(bottom)]
     return { levelBox, box: unrotateBox(levelBox, W, H, angleDeg), grounded: true }
   })
+}
+/** Tighten dense, numbered text rows using printed line centres instead of
+ * padded detector rectangles.  OCR detection intentionally overlaps nearby
+ * lines; those expanded rectangles are not safe question crop boundaries. */
+export function tightenNumberedTextRows(items, spans, W, H, angleDeg=0) {
+  if(!spans?.length)return
+  const centre=s=>(s.t+s.b)/2
+  const stem=q=>cleanCompare(String(q.prompt||'').replace(/^\s*(?:判断|填空)[：:]\s*/,''))
+  const candidates=items.map((q,i)=>{
+    if(q.diagram||q.material||q.flow||q._oralGrid||!q._levelBox||
+       !/^\d{1,2}$/.test(q.sourceNumber||'')||q._levelBox[2]-q._levelBox[0]<480||
+       !(/[（(]\s*[）)]|□|判断[:：]/.test(q.prompt)||/^[√✓✔×✕✖]$/.test(q.student||'')))return null
+    const head=stem(q)
+    if(head.length<7)return null
+    const matched=spans.filter(s=>{
+      if(s.l>220||Math.abs(centre(s)-(q._levelBox[1]+q._levelBox[3])/2)>95)return false
+      const m=String(s.text).normalize('NFKC').match(/^\s*(\d{1,2})(?:[.、]\s*|\s+(?=\D)|(?=[\u3400-\u9fff]))(.*)$/)
+      if(!m||m[1]!==q.sourceNumber)return false
+      const chunk=cleanCompare(m[2])
+      return chunk.length>=6 && charOverlap(chunk.slice(0,Math.min(18,head.length)),head.slice(0,24))>=.70
+    }).sort((a,b)=>Math.abs(centre(a)-(q._levelBox[1]+q._levelBox[3])/2)-Math.abs(centre(b)-(q._levelBox[1]+q._levelBox[3])/2))
+    return matched.length?{q,i,s:matched[0],head,choice:/[A-H][.、．]/.test(q.prompt),judgment:/^[√✓✔×✕✖]$/.test(q.student||'')}:null
+  })
+  for(const row of candidates.filter(Boolean)){
+    const {q,i,s,head}=row, y=centre(s)
+    const prev=candidates[i-1],next=candidates[i+1]
+    const before=prev&&Number(prev.q.sourceNumber)+1===Number(q.sourceNumber)&&y>centre(prev.s)&&y-centre(prev.s)<100?prev:null
+    const after=next&&Number(q.sourceNumber)+1===Number(next.q.sourceNumber)&&centre(next.s)>y&&centre(next.s)-y<100?next:null
+    if(!before&&!after&&!row.choice)continue
+    // Continuing printed text is a separate line, not the start of another
+    // question. Require textual evidence and stop at the next printed number.
+    const end=after?centre(after.s):Math.min(y+100,...spans.filter(x=>centre(x)>y+12&&x.l<220&&isSectionHeader(x.text)).map(centre))
+    const continuations=spans.filter(x=>x!==s&&centre(x)>y+10&&centre(x)<end-5&&x.l<350&&
+      !/^\s*\d{1,2}[.、．]/.test(x.text)&&!isSectionHeader(x.text)&&
+      cleanCompare(x.text).length>=6&&charOverlap(cleanCompare(x.text),head)>=.68)
+    const options=row.choice?spans.filter(x=>centre(x)>y+8&&centre(x)<end-3&&/^\s*[A-H][.、．]/i.test(x.text)&&x.r<950):[]
+    if(row.choice&&new Set(options.map(x=>x.text.trim()[0].toUpperCase())).size<3)continue
+    const last=Math.max(y,...continuations.map(centre),...options.map(centre))
+    const gapAfter=after?centre(after.s)-last:Math.min(34,end-last)
+    const gapBefore=before?y-centre(before.s):Math.min(34,after?centre(after.s)-y:30)
+    const step=Math.max(16,Math.min(34,gapBefore,gapAfter>12?gapAfter:34))
+    let top=y-step*.48,bottom=last+step*.48
+    if(before&&!row.choice){
+      const priorSpans=spans.filter(x=>centre(x)>centre(before.s)+10&&centre(x)<y-5&&x.l<350&&!/^\s*\d{1,2}[.、．]/.test(x.text)&&cleanCompare(x.text).length>=6&&charOverlap(cleanCompare(x.text),before.head)>=.68)
+      const lastPrior=Math.max(centre(before.s),...priorSpans.map(centre))
+      top=Math.max(top,(lastPrior+y)/2+1)
+    }
+    if(row.choice)top=Math.max(top,y-18)
+    if(after)bottom=Math.min(bottom,(last+centre(after.s))/2-1)
+    else if(end<y+100)bottom=Math.min(bottom,(last+end)/2-1)
+    // Preserve enough width for the full printed prompt and handwritten slot.
+    // Convert the row boundary at its centre to the original page, avoiding
+    // the extra AABB expansion from the rotation (which reintroduces overlap).
+    if(row.judgment){
+      const marks=spans.filter(x=>x.l>700&&x.r<980&&x.r-x.l<120&&String(x.text).length<=5&&centre(x)<=y+5&&centre(x)>=y-25).sort((a,b)=>Math.abs(centre(a)-y)-Math.abs(centre(b)-y))
+      if(marks.length)top=Math.min(top,centre(marks[0])-11)
+    }
+    const prior=q._levelBox
+    const box=[prior[0],Math.round(top),prior[2],Math.round(bottom)]
+    const original=unrotateBox(box,W,H,angleDeg)
+    const mid=(box[0]+box[2])/2
+    const axis=unrotateBox([mid,box[1],mid,box[3]],W,H,angleDeg)
+    original[1]=axis[1];original[3]=axis[3]
+    if(original[3]-original[1]<12)continue
+    q._levelBox=box;q.box=original;q.grounded=true;q._tightRow=true
+  }
+}
+
+/** A verified section heading is a hard boundary for the preceding diagram.
+ * Generous model diagram boxes must not extend into the next exercise group. */
+export function boundDiagramSections(items,spans,W,H,angleDeg=0){
+  if(!spans?.length)return
+  const centre=x=>(x.t+x.b)/2
+  const headings=spans.filter(s=>s.l<210&&isSectionHeader(s.text)).sort((a,b)=>a.t-b.t)
+  for(const q of items){
+    if(!q._levelBox||q.material||q.flow||!q.diagram)continue
+    const [l,t,r,b]=q._levelBox
+    const h=headings.find(s=>centre(s)>t+65&&centre(s)<b+10)
+    if(!h)continue
+    const edge=Math.round(centre(h)-9)
+    if(edge<=t+50)continue
+    // Sorting operands can be close to the following section. Use the heading
+    // rather than a partially recognised last operand as the lower boundary.
+    const ordering=/排排队|排队|从小到大|从大到小/.test(q.prompt)
+    if(edge>=b&&!ordering)continue
+    const level=[l,t,r,edge]
+    const rect=unrotateBox(level,W,H,angleDeg)
+    const boundary=unrotateBox([h.l,edge,h.l,edge],W,H,angleDeg)[1]
+    if(boundary<rect[1]+45)continue
+    rect[3]=boundary
+    q._levelBox=level;q.box=rect;q._tightRow=true
+  }
 }

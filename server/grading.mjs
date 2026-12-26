@@ -19,6 +19,8 @@ import {
   preparePageForScan,
   recognizePageSpans,
   alignQuestionBoxes,
+  tightenNumberedTextRows,
+  boundDiagramSections,
   inspectBoxRedInk,
   cleanCompare,
 } from './ocr-locate.mjs'
@@ -853,6 +855,54 @@ export async function grade(config, image, { mode = 'graded', pageBudgetMs } = {
       if(validBox(box))rectUpdates.set(q,box)
     }
     for(const [q,box] of rectUpdates){q._levelBox=box;q.box=originalBox(box);q.grounded=true;q._redInfo=inspectBoxRedInk(box,prepared.redComps)}
+    // An exact, unique printed formula is strong evidence even if the page
+    // model drifted horizontally into the facing page.  Re-anchor to that
+    // formula independently of the estimated column.
+    const formulaKey=s=>String(s||'').normalize('NFKC').replace(/[\s]/g,'').replace(/[−–—]/g,'-').replace(/[xX*]/g,'×').replace(/=$/,'')
+    const formulaAnchors=regular.map(q=>{
+      const key=formulaKey(q.prompt)
+      const matches=(spans||[]).filter(s=>formulaKey(s.text)===key&&s.l>35&&s.r<900)
+      return matches.length===1?{q,s:matches[0]}:null
+    }).filter(Boolean)
+    for(const {q,s} of formulaAnchors){
+      const box=q._levelBox,sc=(s.l+s.r)/2,bc=(box[0]+box[2])/2
+      if(Math.abs(sc-bc)<65&&Math.abs((s.t+s.b)/2-box[1])<65&&s.l>=box[0]-12&&s.r<=box[2]+12)continue
+      const below=formulaAnchors.filter(a=>a.q!==q&&Math.abs((a.s.l+a.s.r)/2-sc)<85&&a.s.t>s.t+30).map(a=>a.s.t)
+      const boundary=Math.min(s.t+115,...below.map(y=>y-2),...(spans||[]).filter(x=>x.t>s.t+40&&x.l<450&&/^\s*\d{1,2}[.、．]\s*(?:比一比|排序|解决问题|列式|看图|填一填|判断|选一选)/.test(x.text)).map(x=>x.t-2))
+      const left=Math.max(0,Math.round(s.l-60)),right=Math.min(930,Math.round(s.r+58))
+      const work=(spans||[]).filter(x=>x.t>=s.t-8&&x.t<boundary&&x.l>=left-10&&x.r<=right+10)
+      const fixed=[left,Math.max(0,Math.round(s.t-9)),right,Math.min(1000,Math.round(Math.min(boundary,Math.max(s.b+20,...work.map(x=>x.b+4)))))]
+      if(validBox(fixed)){q._levelBox=fixed;q.box=originalBox(fixed);q.grounded=true;q._tightRow=true}
+    }
+    // On two-by-three calculation exercises, four exact OCR anchors can
+    // establish both rows and columns even when the left formula was split.
+    if(regular.length===6&&formulaAnchors.length>=4){
+      const groups=[regular.slice(0,3),regular.slice(3)]
+      const anchors=groups.map(g=>g.map(q=>formulaAnchors.find(a=>a.q===q)?.s))
+      const rowTops=anchors.map(g=>g.filter(Boolean).map(x=>x.t))
+      if(rowTops.every(g=>g.length>=2&&Math.max(...g)-Math.min(...g)<35)&&
+         Math.min(...rowTops[1])-Math.max(...rowTops[0])>30){
+        const colCenters=[0,1,2].map(i=>{
+          const known=anchors.map(g=>g[i]).filter(Boolean)
+          return known.length?known.reduce((a,x)=>a+(x.l+x.r)/2,0)/known.length:
+            groups.reduce((a,g)=>a+(g[i]._levelBox[0]+g[i]._levelBox[2])/2,0)/2
+        })
+        if(colCenters[1]-colCenters[0]>95&&colCenters[2]-colCenters[1]>95&&colCenters[2]<870){
+          const first=Math.min(...rowTops[0])-8,second=Math.min(...rowTops[1])-8
+          const after=Math.min(1000,...(spans||[]).filter(x=>x.t>second+40&&x.l<450&&/^\s*\d{1,2}[.、．]\s*(?:比一比|排序|解决问题|列式|看图|填一填|判断|选一选)/.test(x.text)).map(x=>x.t-3))
+          for(let ri=0;ri<2;ri++)for(let ci=0;ci<3;ci++){
+            const q=groups[ri][ci],sc=colCenters[ci],a=anchors[ri][ci],other=anchors[1-ri][ci]
+            const l=ci===0?Math.max(0,Math.min(q._levelBox[0],groups[1-ri][ci]._levelBox[0])):(colCenters[ci-1]+sc)/2+5
+            const r=ci===2?Math.min(930,sc+Math.max(75,(sc-colCenters[ci-1])*.45)):(sc+colCenters[ci+1])/2-5
+            const t=ri===0?first:second,b=ri===0?second-2:Math.min(after,second+(second-first)+18)
+            const fixed=[Math.round(l),Math.round(t),Math.round(r),Math.round(b)]
+            if(validBox(fixed)&&(!a||(fixed[0]<=a.l&&fixed[2]>=a.r))&&(!other||(fixed[0]<=other.l&&fixed[2]>=other.r))){
+              q._levelBox=fixed;q.box=originalBox(fixed);q.grounded=true;q._tightRow=true
+            }
+          }
+        }
+      }
+    }
     // Multiple-choice stems have printed question numbers. Their following
     // stem is a reliable boundary, so do not include neighbouring options.
     const choices=page.items.filter(q=>!q.diagram&&!q.material&&!q.flow&&/^\d+$/.test(q.sourceNumber||'')&&/[A-H][.、．]/.test(q.prompt))
@@ -874,7 +924,9 @@ export async function grade(config, image, { mode = 'graded', pageBudgetMs } = {
       const matches=(spans||[]).filter(s=>s.t>=box[1]-10&&s.b<=box[3]+10&&s.l<box[2]&&s.r>box[0]&&exprs.some(e=>cleanCompare(s.text).includes(e)))
       if(matches.length>=exprs.length+2){const last=Math.max(...matches.map(s=>s.b));if(last>box[1]+70&&last<box[3]-15){box[3]=Math.min(box[3],Math.round(last+14));q._levelBox=box;q.box=originalBox(box)}}
     }
-    for(const q of page.items)delete q._preAlignBox
+    boundDiagramSections(page.items,spans,prepared.width,prepared.height,prepared.angleDeg)
+    tightenNumberedTextRows(page.items,spans,prepared.width,prepared.height,prepared.angleDeg)
+    for(const q of page.items){q._redInfo=inspectBoxRedInk(q._levelBox,prepared.redComps);delete q._preAlignBox}
 
     // The currency specialty reads only segmented printed coins/notes. Do not
     // send the child's answer or the whole-page model's guessed denomination

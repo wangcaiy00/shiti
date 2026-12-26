@@ -14,7 +14,7 @@ import { variations, requireThat as check } from './deepseek.mjs'
 
 const hash = (value) => createHash('sha256').update(value).digest('hex')
 const validId = (x) => typeof x === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(x)
-const SCAN_VERSION = 13
+const SCAN_VERSION = 14
 const inFlight = new Map()
 function manuallyCorrect(q, decisions) {
   return (
@@ -484,6 +484,7 @@ export function local(db, owner, model, limit) {
           blank,
         } = questionRect(q, page.items, gray, width, height)
         delete q.grounded
+        delete q._tightRow
         if (blank) {
           q.verdict = 'review'
           q.basis = '未定位到清晰笔迹，请核对题框'

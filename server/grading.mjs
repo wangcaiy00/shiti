@@ -400,11 +400,19 @@ export async function verify(config, items) {
 }
 
 async function verifyDetailed(config, items) {
+  // A malformed or truncated verification list must not downgrade every
+  // answer on a dense page. Keep short independent, ordered batches.
+  if(items.length>5){
+    const batches=[]
+    for(let i=0;i<items.length;i+=5)batches.push(items.slice(i,i+5))
+    const results=await Promise.all(batches.map(batch=>verifyDetailed(config,batch).catch(()=>({checks:batch.map(()=>false),matches:batch.map(()=>null)}))))
+    return {checks:results.flatMap(r=>r.checks),matches:results.flatMap(r=>r.matches)}
+  }
   const hasStudent = items.some((i) => i.student)
   const guide = hasStudent
     ? '独立求解每道题，分别输出两个独立数组 checks 与 matches：1) checks[i] 仅检验「题目条件完整，且候选参考答案 answer 与解析 explanation 本身正确」——绝不能因为学生 student 写错就把 checks[i] 判为 false！（例如学生把 7×7+58 算错成 105，只要候选答案 107 与解析正确，checks[i] 必须为 true，matches[i] 必须为 false）；2) matches[i] 判断学生作答 student 与正确参考答案是否等价（完全等价为 true，明确答错/算错/漏答为 false，未作答或无法判定为 null）。按输入顺序返回 JSON {"checks":[true,false],"matches":[true,false,null]}。'
     : '独立求解，逐一检查题目是否能唯一或合理作答、候选答案与解析是否正确。缺图、歧义、条件不足、推导有误均为 false。按输入顺序返回 JSON {"checks":[true,false]}，每道题对应一个布尔值。'
-  return structured(config, guide, items, (r) => {
+  return structured(config, guide+' 每个数组必须恰好有'+items.length+'个元素，不得省略任何题。', items, (r) => {
     valid(
       Array.isArray(r.checks) &&
         r.checks.length === items.length &&
@@ -539,7 +547,7 @@ function expandBundledGridItems(page, spans) {
   const expanded = []
   const gridNumbers = new Map()
   for (const q of page.items) {
-    if (q.diagram || q.flow || q.material) {
+    if (q.diagram || q.flow || q.material || /排排队|排队|排列|排序|从大到小|从小到大|按大小顺序/.test(q.prompt) || /比一比/.test(q.prompt) && /[<>＜＞]/.test(q.student||'')) {
       expanded.push(q)
       continue
     }
@@ -678,13 +686,18 @@ export async function grade(config, image, { mode = 'graded', pageBudgetMs } = {
       readPage,
       prepared?.rulerUrl || image,
     ),
-    recognizePageSpans(prepared,bounded?Math.min(deadlineAt,Date.now()+9000):undefined),
+    recognizePageSpans(prepared,bounded?Math.min(deadlineAt,Date.now()+28000):undefined),
   ])
   // Optional specialist audits share a single wall-clock budget; a timed-out
   // specialist leaves its question unconfirmed, not the entire page spinning.
   if(bounded) config={...config,deadlineAt:Math.min(deadlineAt,Date.now()+22000),timeoutMs:Math.min(config.timeoutMs,10000),maxStructuredAttempts:1}
 
   locatePageEdges(page, spans)
+  for(const q of page.items){
+    // A numbered continuation can be independently answerable on this page.
+    // A complete, explicitly ordered list does not require the prior page.
+    if(q.flow==='previous'&&/从小到大|由小到大|从大到小|由大到小/.test(q.prompt)&&exactOrderAnswer(q.prompt,q.student))delete q.flow
+  }
   if(prepared) await rebuildOralGrid(config,prepared,page,spans).catch(()=>false)
   expandBundledGridItems(page, spans)
   for (const q of page.items)
@@ -813,11 +826,55 @@ export async function grade(config, image, { mode = 'graded', pageBudgetMs } = {
             rightmost?Math.max(qr, Math.min(970,qr+35)):qr,Math.min(1000,Math.max(qb,...bottoms)+16)]
         }
       }
+      q._preAlignBox=q.box
       q.box = originalBox(q._levelBox)
       q.grounded = q._oralGrid || aligned[i].grounded
       q._redInfo = inspectBoxRedInk(q._levelBox, prepared.redComps)
       withMaterial(q, q.material)
     })
+    // In a multi-column calculation row, a single missed OCR text block
+    // must not leave that cell a full row below its two verified siblings.
+    const regular=page.items.filter(q=>!q._oralGrid&&!q.diagram&&!q.flow&&!q.material&&q._preAlignBox&&evaluateExpression(q.prompt))
+    const rectUpdates=new Map()
+    for(const q of regular){
+      const [l,t,r,b]=q._preAlignBox
+      const peers=regular.filter(x=>x!==q&&x.grounded&&Math.abs(x._preAlignBox[1]-t)<35&&
+        Math.min(r,x._preAlignBox[2])-Math.max(l,x._preAlignBox[0])<.15*Math.min(r-l,x._preAlignBox[2]-x._preAlignBox[0]))
+      if(peers.length<2||Math.max(...peers.map(x=>x._levelBox[1]))-Math.min(...peers.map(x=>x._levelBox[1]))>25)continue
+      const tops=peers.map(x=>x._levelBox[1]),ends=peers.map(x=>x._levelBox[3])
+      let box=q.grounded?[...q._levelBox]:[Math.max(0,l-12),Math.max(0,Math.min(...tops)-7),Math.min(1000,r+6),Math.min(1000,Math.max(...ends)+5)]
+      if(box[1]<Math.min(...tops)-15)box[1]=Math.min(...tops)-7
+      // Bound the work area by the next calculation row or printed heading,
+      // rather than allowing a lower-row crop to spill into the next exercise.
+      const nextRows=regular.filter(x=>x.grounded&&x._preAlignBox[1]>t+35&&x._levelBox[1]>box[1]+25).map(x=>x._levelBox[1])
+      const headings=(spans||[]).filter(s=>s.t>box[1]+30&&s.l<450&&/^\s*\d{1,2}[.、．]\s*(?:比一比|排序|解决问题|列式|看图|填一填|判断|选一选)/.test(s.text)).map(s=>s.t)
+      const limit=Math.min(1000,...nextRows,...headings)
+      if(limit>box[1]+25)box[3]=Math.min(box[3],Math.round(limit-3))
+      if(validBox(box))rectUpdates.set(q,box)
+    }
+    for(const [q,box] of rectUpdates){q._levelBox=box;q.box=originalBox(box);q.grounded=true;q._redInfo=inspectBoxRedInk(box,prepared.redComps)}
+    // Multiple-choice stems have printed question numbers. Their following
+    // stem is a reliable boundary, so do not include neighbouring options.
+    const choices=page.items.filter(q=>!q.diagram&&!q.material&&!q.flow&&/^\d+$/.test(q.sourceNumber||'')&&/[A-H][.、．]/.test(q.prompt))
+    const anchors=choices.map(q=>{const head=cleanCompare(q.prompt).slice(0,8);const span=(spans||[]).find(s=>Math.abs(s.t-q._levelBox[1])<45&&new RegExp('^\\s*'+q.sourceNumber+'[.、．]').test(s.text)&&cleanCompare(s.text).includes(head));return {q,span}}).filter(x=>x.span).sort((a,b)=>a.span.t-b.span.t)
+    for(const [i,{q,span}] of anchors.entries()){
+      const box=[...q._levelBox];box[1]=Math.max(0,Math.round(span.t-4));const next=anchors[i+1]
+      if(next&&Number(next.q.sourceNumber)===Number(q.sourceNumber)+1&&next.span.t>box[1]+25){
+        const options=[...q.prompt.matchAll(/([A-H])[.、．]\s*([^\n]+?)(?=\s+[A-H][.、．]|\n|$)/g)]
+        const found=options.map(m=>(spans||[]).find(s=>s.t>box[1]&&s.b<box[3]+15&&s.l<box[2]&&s.r>box[0]&&cleanCompare(s.text).includes(cleanCompare(m[1]+m[2]))))
+        if(options.length>=2&&found.every(Boolean))box[3]=Math.min(box[3],Math.round(Math.max(next.span.t-3,...found.map(s=>s.b+3))))
+      }
+      if(validBox(box)){q._levelBox=box;q.box=originalBox(box);q._redInfo=inspectBoxRedInk(box,prepared.redComps)}
+    }
+    // Ordering drawings have a complete line of printed operands followed
+    // by another line of written operands. Exclude the footer/blank margin.
+    for(const q of page.items){
+      if(!/排排队|排队|从小到大|从大到小/.test(q.prompt)||!(q._levelBox||q.box))continue
+      const box=[...q._levelBox],exprs=[...q.prompt.matchAll(/\d+\s*[×÷+−-]\s*\d+/g)].map(x=>cleanCompare(x[0]));if(exprs.length<3)continue
+      const matches=(spans||[]).filter(s=>s.t>=box[1]-10&&s.b<=box[3]+10&&s.l<box[2]&&s.r>box[0]&&exprs.some(e=>cleanCompare(s.text).includes(e)))
+      if(matches.length>=exprs.length+2){const last=Math.max(...matches.map(s=>s.b));if(last>box[1]+70&&last<box[3]-15){box[3]=Math.min(box[3],Math.round(last+14));q._levelBox=box;q.box=originalBox(box)}}
+    }
+    for(const q of page.items)delete q._preAlignBox
 
     // The currency specialty reads only segmented printed coins/notes. Do not
     // send the child's answer or the whole-page model's guessed denomination
@@ -1007,6 +1064,10 @@ export async function grade(config, image, { mode = 'graded', pageBudgetMs } = {
   }
   for (const q of page.items) {
     if (!prepared) withMaterial(q, q.material)
+    if(q.diagram&&q.confidence>=.88&&q.student===q.originalReading?.student){
+      const result=comparedTotal(q.prompt,q.student,spans,q._levelBox||q.box)
+      if(result)q._comparedTotal=result
+    }
     delete q.material
     delete q.answerBox
   }
@@ -1033,6 +1094,47 @@ export function ocrConfirmsInitialNumber(q, spans) {
 function priorWrongAndSameStudent(q) {
   return q._initialCorrect === false && Boolean(q.originalReading?.reason) &&
     sameAnswerReading(q.student,q.originalReading.student)
+}
+export function exactZeroChoice(prompt,student){
+  const text=String(prompt||'').normalize('NFKC');const m=text.match(/积的末尾有\s*(\d{1,2})\s*个\s*0/)
+  if(!m||!/[A-H][.、．]/.test(text))return null
+  const options=[...text.matchAll(/([A-H])[.、．]\s*(\d+\s*[×*]\s*\d+)(?=\s|$)/g)]
+  if(options.length<2||new Set(options.map(x=>x[1])).size!==options.length)return null
+  const vals=options.map(x=>({id:x[1],expr:x[2],n:arithmetic(x[2])}))
+  if(vals.some(x=>!Number.isSafeInteger(x.n)||x.n<=0))return null
+  const correct=vals.filter(x=>(String(x.n).match(/0*$/)?.[0].length||0)===Number(m[1]))
+  const selected=String(student||'').trim().toUpperCase()
+  if(correct.length!==1||!vals.some(x=>x.id===selected))return null
+  return {answer:correct[0].id,match:correct[0].id===selected,explanation:vals.map(x=>x.id+'.'+x.expr+'='+x.n).join('；')+'。正确选项为'+correct[0].id+'。'}
+}
+export function exactOrderAnswer(prompt,student){
+  const text=String(prompt||'').normalize('NFKC')
+  if(!/排队|排排队|排列|排序|从大到小|从小到大|按大小顺序/.test(text))return null
+  const re=/\d+(?:\.\d+)?\s*[×*÷+−-]\s*\d+(?:\.\d+)?/g
+  const key=s=>s.normalize('NFKC').replace(/\s/g,'').replace(/\*/g,'×').replace(/[−－]/g,'-')
+  const source=[...text.matchAll(re)].map(x=>key(x[0]))
+  const answer=String(student||'').normalize('NFKC').trim();const parts=answer.split(/([<>])/)
+  if(source.length<3||source.length>10||new Set(source).size!==source.length||parts.length!==source.length*2-1)return null
+  const seq=parts.filter((_,i)=>i%2===0).map(s=>key(s.trim())), signs=parts.filter((_,i)=>i%2===1)
+  if(new Set(signs).size!==1||seq.length!==source.length||new Set(seq).size!==source.length||seq.some(e=>!source.includes(e)))return null
+  const values=Object.fromEntries(source.map(e=>[e,evaluateExpression(e)?.value]));if(Object.values(values).some(n=>n===undefined)||new Set(Object.values(values)).size!==source.length)return null
+  const given=/从小到大|由小到大/.test(text)?'<':/从大到小|由大到小/.test(text)?'>':null
+  const order=given||signs[0],correct=source.slice().sort((a,b)=>order==='<'?Number(values[a])-Number(values[b]):Number(values[b])-Number(values[a]))
+  const match=signs[0]===order&&seq.every((e,i)=>e===correct[i])
+  if(match&&!given)return null // if print direction was not captured, cannot independently prove correctness
+  return {answer:correct.join(' '+order+' '),match,explanation:source.map(e=>e+'='+values[e]).join('；')+'。'}
+}
+export function comparedTotal(prompt,student,spans,box){
+  const text=String(prompt||'').normalize('NFKC')
+  const m=text.match(/有(\d+)\s*(本|个|人|只|支|袋|千克)[，,，。；;].*?比[^。；;]*?(多|少)(\d+)\s*\2[，,。；;].*?(?:一共有|共有|总共|合计)/)
+  if(!m||!Array.isArray(spans)||!box)return null
+  const nums=[Number(m[1]),Number(m[4])],other=m[3]==='多'?nums[0]+nums[1]:nums[0]-nums[1]
+  if(other<0||!nums.every(Number.isSafeInteger))return null
+  const [l,t,r,b]=box;const inside=spans.filter(s=>s.r>l-10&&s.l<r+10&&s.t<b&&s.b>t-10)
+  if(!nums.every(n=>inside.some(s=>String(s.text).normalize('NFKC').match(/\d+/g)?.includes(String(n)))))return null
+  const read=extractStudentNumber(student);if(!read||read.unit&&read.unit!==m[2])return null
+  const answer=nums[0]+other
+  return {answer:String(answer)+m[2],match:read.num===answer,explanation:nums[0]+(m[3]==='多'?'+':'-')+nums[1]+'='+other+'；'+nums[0]+'+'+other+'='+answer+m[2]+'。'}
 }
 // A failed count audit cannot erase an independently demonstrable addition
 // error. Cross-check the read student table AND its first-pass reference AND
@@ -1093,6 +1195,12 @@ export async function decidePage(config, page, mode) {
       q._recheckedCorrect=result.match
       q.reason=result.match?'':'按原图逐组核验，正确结果：'+result.answer
       continue
+    }
+    const order=exactOrderAnswer(q.prompt,q.student)
+    const exactChoice=exactZeroChoice(q.prompt,q.student)||order||q._comparedTotal
+    const stableReading=String(q.student||'').normalize('NFKC').replace(/\s/g,'')===String(q.originalReading?.student||'').normalize('NFKC').replace(/\s/g,'')
+    if(exactChoice&&q.confidence>=.88&&stableReading&&(!q.diagram||order||q._comparedTotal)){
+      q._exactChoice=exactChoice;q.answer=exactChoice.answer;q.solution=q.answer;q.detail=exactChoice.explanation;q.verified=true;q.matches=exactChoice.match;continue
     }
     const boolItem = isBooleanItem(q)
     const exactBool=boolItem&&!q.diagram?exactBooleanAnswer(q.prompt):null
@@ -1470,6 +1578,11 @@ export async function decidePage(config, page, mode) {
       q.answer=r.answer;q.solution=r.answer;q.detail=r.explanation;q.verified=true
       q.reason=r.match?'':'该判断应为 '+r.answer+'。'+r.explanation
     }
+    if(q._exactChoice&&q.mark==='none'){
+      const r=q._exactChoice;q.verdict=r.match?'right':'wrong';q.basis='数学关系精确核验'+(r.match?'正确':'判错');q.answer=r.answer;q.solution=r.answer;q.detail=r.explanation;q.verified=true;q.reason=r.match?'':r.explanation
+    }
+    delete q._exactChoice
+    delete q._comparedTotal
     if(q._oralGrid){
       if(q.solution)q.answer=q.solution
       if(!q._oralUncertain&&q.matches!==undefined&&q.confidence>=.90&&q.mark==='none'&&!q._redInfo?.hasLocalRedMark){

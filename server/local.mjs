@@ -14,7 +14,7 @@ import { variations, requireThat as check } from './deepseek.mjs'
 
 const hash = (value) => createHash('sha256').update(value).digest('hex')
 const validId = (x) => typeof x === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(x)
-const SCAN_VERSION = 12
+const SCAN_VERSION = 13
 const inFlight = new Map()
 function manuallyCorrect(q, decisions) {
   return (

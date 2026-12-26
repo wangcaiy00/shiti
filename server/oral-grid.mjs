@@ -3,7 +3,7 @@ import { structured } from './vision.mjs'
 
 // Printed arithmetic and handwriting are different evidence. Do not use the
 // expected answer to choose between ambiguous handwritten digits.
-const normalize = s => String(s || '').normalize('NFKC').replace(/[−－]/g,'-').replace(/[＋]/g,'+').replace(/×/g,'*').replace(/÷/g,'/').replace(/\s/g,'')
+const normalize = s => String(s || '').normalize('NFKC').replace(/[−－]/g,'-').replace(/[＋]/g,'+').replace(/×/g,'*').replace(/(?<=\d)[xX](?=\d)/g,'*').replace(/÷/g,'/').replace(/\s/g,'')
 const expression = s => {
   const m=normalize(s).match(/^\(?(\d{1,7}(?:\.\d{1,3})?)([+*/-])(\d{1,7}(?:\.\d{1,3})?)=(.*)$/)
   return m?[m[0],String(Number(m[1]))+m[2]+String(Number(m[3])),m[4]]:null
@@ -34,8 +34,26 @@ export function findOralGrid(page, spans) {
   const num=header.text.match(/^\s*(\d+)/)?.[1]
   const following=spans.filter(s=>s.t>header.b+10&&s.l<header.l+100&&/^\s*(?:\d{1,2}[.、．]\s*(?:脱式|竖式|计算|比一比|列式|解决|填一填)|[一二三四五六七八九十]+[、.．]\s*)/.test(s.text))
   const bottom=following.length?Math.min(...following.map(s=>s.t)):Math.min(985,header.b+350)
+  const candidates=page.items.filter(q=>{
+    const explicit=/^(?:\d+[.、．]\s*)?(?:口算|直接写出得数|直接写得数)/.test(q.prompt)
+    const sameNumber=String(q.sourceNumber||'').split('-')[0]===num
+    return extractItems(q).length && (explicit || sameNumber || !q.sourceNumber) && center(q.box)>header.b-70&&center(q.box)<bottom+190
+  })
+  const proposed=[...new Set(candidates.flatMap(extractItems))].sort((a,b)=>b.length-a.length)
   const cells=spans.filter(s=>s.t>=header.b-3&&s.b<bottom&&s.l>30&&s.r<950&&s.b-s.t<65)
-    .flatMap(s=>{const m=expression(s.text);return m?[{k:m[1],ocr:number(m[2]),s,box:[s.l,s.t,s.r,s.b]}]:[]})
+    .flatMap(s=>{
+      const m=expression(s.text)
+      if(m)return [{k:m[1],ocr:number(m[2]),s,box:[s.l,s.t,s.r,s.b]}]
+      // The print OCR may miss '=' or confuse S/5. Recover the *location*
+      // only when a page-model expression matches this specific OCR span;
+      // a second visual reading must confirm the printed expression and answer.
+      const normalized=normalize(s.text).replace(/^\(/,'')
+      const eq=normalized.indexOf('=')
+      let k
+      if(eq>=0){const repaired=normalized.slice(0,eq).replace(/S/g,'5').replace(/O/g,'0').replace(/[lI]/g,'1');const parsed=expression(repaired+'=');if(parsed&&proposed.includes(parsed[1]))k=parsed[1]}
+      else k=proposed.find(v=>normalized.startsWith(v)&&normalized.length>v.length&&/^[\dOoDdEeZzSs]+$/.test(normalized.slice(v.length)))
+      return k?[{k,ocr:'',s,box:[s.l,s.t,s.r,s.b],inferred:true}]:[]
+    })
   if(cells.length<4||cells.length>36||new Set(cells.map(x=>x.k)).size!==cells.length)return null
   // Cluster on x to identify columns, then order each one down the page.
   const columns=[]
@@ -50,7 +68,7 @@ export function findOralGrid(page, spans) {
     if(!found.length)return false
     const explicit=/^(?:\d+[.、．]\s*)?(?:口算|直接写出得数|直接写得数)/.test(q.prompt)
     const sameNumber=String(q.sourceNumber||'').split('-')[0]===num
-    return explicit || (sameNumber&&center(q.box)>header.b-50&&center(q.box)<bottom+160) ||
+    return explicit || ((sameNumber||!q.sourceNumber&&found.every(k=>keys.has(k)))&&center(q.box)>header.b-50&&center(q.box)<bottom+190) ||
       (found.some(k=>keys.has(k))&&center(q.box)>header.b-30&&center(q.box)<bottom+10)
   })
   const modelKeys=group.flatMap(extractItems)
@@ -113,15 +131,16 @@ export async function rebuildOralGrid(config,prepared,page,spans) {
   const grid=findOralGrid(page,spans)
   if(!grid)return false
   const {cells,group}=grid
+  const checkCells=cells.filter(c=>c.inferred||!c.first||c.first!==c.ocr)
   let audits=[]
-  try{
-    const jpg=await cellSheet(prepared,cells)
+  try{if(checkCells.length){
+    const jpg=await cellSheet(prepared,checkCells)
     audits=await structured(config,
       '这是依次编号的独立小学口算小题裁片。逐格转录印刷的等号左边算式 printed（包含等号但不包含答案）及等号右边学生最后有效的手写答案 student，不要求解；如果旧数字划掉、覆盖或旁边另写数字，忽略废稿并记录最终数字。红色老师批改不要算学生答案。看不清写 unclear，确实空白写 blank。每个编号只返回一次，纯JSON {"items":[{"id":1,"printed":"印刷算式=","student":"数字字符串","status":"written|blank|unclear","confidence":0.95}]}。',
-      {cells:cells.map(c=>({id:c.id}))},
+      {cells:checkCells.map(c=>({id:c.id}))},
       r=>Array.isArray(r?.items)?r.items:[],
       'data:image/jpeg;base64,'+jpg.toString('base64'))
-  }catch{}
+  }}catch{}
   const repaired=cells.map(c=>{
     const found=audits.filter(a=>Number(a?.id)===c.id)
     const a=found.length===1?found[0]:null

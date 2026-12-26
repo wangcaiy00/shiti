@@ -18,7 +18,24 @@ import { local } from '../server/local.mjs'
 import { modelConfig } from '../server/deepseek.mjs'
 
 import { findOralGrid, rebuildOralGrid } from '../server/oral-grid.mjs'
-import { readPage } from '../server/grading.mjs'
+import { readPage, exactZeroChoice, exactOrderAnswer, comparedTotal } from '../server/grading.mjs'
+test('printed comparison totals are solved only with independent OCR of both given values',()=>{
+  const prompt='故事书有230本，漫画书比故事书多60本，求两种书一共有多少本。'
+  const spans=[{l:100,t:100,r:150,b:120,text:'230本'},{l:200,t:100,r:250,b:120,text:'多60本'}]
+  assert.equal(comparedTotal(prompt,'230+230+60=520(本)',spans,[80,80,270,140])?.match,true)
+  assert.equal(comparedTotal(prompt,'500本',spans,[80,80,270,140])?.match,false)
+  assert.equal(comparedTotal(prompt,'520本',spans.slice(0,1),[80,80,270,140]),null)
+})
+test('a ranking exercise stays one exercise and detects reversed comparisons',()=>{
+  const prompt='给算式重新排队，从小到大排列：24÷3、48÷4、15÷5。'
+  assert.equal(exactOrderAnswer(prompt,'48÷4<24÷3<15÷5')?.match,false)
+  assert.equal(exactOrderAnswer(prompt,'15÷5<24÷3<48÷4')?.match,true)
+  assert.equal(exactOrderAnswer('给算式重新排队：24÷3、48÷4、15÷5。','15÷5<24÷3<48÷4'),null)
+})
+test('choice on trailing zeros computes the options rather than echoing a wrong key',()=>{
+  assert.deepEqual(exactZeroChoice('积的末尾有2个0的是（ ）。A. 20×5\nB. 200×5\nC. 40×3','A')?.answer,'A')
+  assert.equal(exactZeroChoice('积的末尾有2个0的是（ ）。A. 20×5\nB. 200×5\nC. 40×3','B')?.match,false)
+})
 test('overlapping oral calculation columns do not reject the entire scan',()=>{
   const base={sourceNumber:'1',topic:'口算',mark:'none',confidence:.98,diagram:false,reason:'',explanation:'',answer:'12',student:'12'}
   const a={...base,prompt:'3×4=',box:[100,100,250,240]}
@@ -30,18 +47,19 @@ test('overlapping oral calculation columns do not reject the entire scan',()=>{
 test('oral calculation columns use independent rows, stable numbering, and recover a missing OCR cell', async t=>{
   const s=(text,l,y)=>({text,l,t:y,r:l+110,b:y+18})
   const spans=[{text:'1.口算。',l:60,t:100,r:180,b:120},
-    s('4×6=24',150,145),s('30×3=90',150,205),
-    s('42÷7=6',470,145),s('056÷8=7',470,175),s('70÷7=10',470,205),
+    s('4x6=24',150,145),s('30×390',150,205),
+    s('42÷7=6',470,145),s('35÷S=7',470,175),s('70÷7=10',470,205),
     {text:'2.脱式计算。',l:60,t:250,r:220,b:270}]
   const original=[{prompt:'口算：4×6=\n8×2=\n30×3=',student:'24；16；90',sourceNumber:'1',box:[140,140,280,224]},
-    {prompt:'口算：42÷7=\n56÷8=\n70÷7=',student:'6；7；9',sourceNumber:'1',box:[460,140,600,224]}]
+    {prompt:'口算：42÷7=\n35÷5=\n70÷7=',student:'6；7；9',sourceNumber:'1',box:[460,140,600,224]},
+    {prompt:'30×3=',student:'90',box:[140,270,280,300]}]
   const unrelated={prompt:'90+3=',sourceNumber:'2',box:[140,280,250,310]}
   const page={subject:'数学',items:[...original,unrelated]}
   const grid=findOralGrid(page,spans)
   assert.equal(grid.cells.length,6)
   assert.equal(grid.cells[1].k,'8*2')
   assert.equal(grid.cells[1].inferred,true)
-  assert.equal(grid.cells[4].k,'56/8')
+  assert.equal(grid.cells[4].k,'35/5')
   assert.ok(grid.cells[0].box[3]<=grid.cells[1].box[1])
   t.mock.method(globalThis,'fetch',async(_url,{body})=>{
     const request=JSON.parse(body)
@@ -330,7 +348,7 @@ test('scan cache automatically upgrades legacy v1 scans and supports explicit re
     1,
   )
   const first = await a.scan(body)
-  assert.equal(first.version, 12)
+  assert.equal(first.version, 13)
   assert.equal(
     JSON.parse(db.prepare('SELECT result FROM scans').get().result).byMode.homework.items[0].id,
     'prior',

@@ -154,7 +154,9 @@ async function recognize(rgb, W, H, boxes) {
     if (rw < W * 0.02 && rh < H * 0.012) continue
     if (rh > rw * 3 && rw < W * 0.04) continue
     const scaledW = Math.min(1280, Math.max(1, Math.ceil((48 * rw) / rh)))
-    const tw = Math.max(320, scaledW),
+    // Recognition uses a dynamic-width tensor. Short arithmetic cells do
+    // not need hundreds of white padding columns.
+    const tw = Math.max(96, Math.ceil(scaledW / 32) * 32),
       th = 48
     const tensor = new Float32Array(tw * th * 3).fill(1)
     const plane = tw * th

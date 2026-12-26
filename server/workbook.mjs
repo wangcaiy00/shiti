@@ -4,6 +4,11 @@ import { structured } from './vision.mjs'
 import { requireThat as check } from './deepseek.mjs'
 import { arithmetic, evaluateExpression } from './grading.mjs'
 import { moneyConversion } from '../src/responseSlots.mjs'
+import { preparePageForScan } from './ocr-locate.mjs'
+import { refinePaperFigures } from './figure-refine.mjs'
+import { refineTableStyles, tableStyleGuide } from './table-style.mjs'
+import { hasTable, hasLegacyTable } from '../src/table-style.mjs'
+import { hasLegacyFigureCrop } from '../src/figure-cache.mjs'
 
 function expect(ok) {
   check(ok, 502, '模型未返回可用的题图坐标或步骤，请重试。')
@@ -64,6 +69,21 @@ export function readLayout(result) {
 export async function layout(model, { url, format, figures, blocks: proof }) {
   if (format === 'proof') return readPaper({ blocks: proof })
   await validate(model, url)
+  if (format === 'table') {
+    const paper = readPaper({ blocks: proof })
+    check(paper.blocks.some(hasTable), 400, '该页没有表格。')
+    return refineTableStyles(model, paper, await preparePageForScan(url), url, true)
+  }
+  if (format === 'crop') {
+    // Re-crop existing blank-paper figures without re-transcribing or altering text.
+    const paper = readPaper({ blocks: proof })
+    const prepared = await preparePageForScan(url)
+    check(prepared, 422, '原卷图片无法处理，请重新上传。')
+    const hasFigures = paper.blocks.some((b) => b.type === 'figure' && b.sourceBox)
+    check(hasFigures || paper.blocks.some(hasTable), 400, '该页没有可重新排版的插图或表格。')
+    const figures = hasFigures && (!hasLegacyTable(paper) || hasLegacyFigureCrop(paper)) ? await refinePaperFigures(model, paper, prepared) : paper
+    return refineTableStyles(model, figures, prepared, url)
+  }
   if (format === 'diagram') {
     const { blocks } = readPaper({ blocks: figures })
     check(
@@ -91,7 +111,15 @@ export async function layout(model, { url, format, figures, blocks: proof }) {
       url,
     )
   }
-  return structured(model, transcriptionGuide, '读取全页印刷内容，按版式分块。', readPaper, url)
+  const prepared = await preparePageForScan(url)
+  const paper = await structured(
+    model,
+    transcriptionGuide + '\n' + tableStyleGuide,
+    '读取全页印刷内容，按版式分块（插图请参照四周 0-1000 蓝色坐标刻度提供准确 sourceBox）。',
+    readPaper,
+    prepared?.rulerUrl || url,
+  )
+  return refineTableStyles(model, await refinePaperFigures(model, paper, prepared), prepared, url)
 }
 export async function teach(model, { url, prompt }) {
   await validate(model, url)

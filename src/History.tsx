@@ -10,7 +10,6 @@ import {
   LoaderCircle,
   PenLine,
   Plus,
-  RefreshCw,
   Search,
   Shuffle,
   Sparkles,
@@ -19,15 +18,13 @@ import {
 } from 'lucide-react'
 import { api, useAccount } from './Account'
 import { ImageLightbox, Popup, more } from './common'
-import { archive, imageUrl, loadBank, practice, saveEntries, textPage, type Entry, type Exercise } from './bank'
-import {expressionSlot} from './responseSlots.mjs'
+import { archive, imageUrl, loadBank, practice, saveEntries, type Entry } from './bank'
 import {linkEntries} from './sourceLinks'
 import { dateOf, subjects, type Exam } from './model'
 import { Lesson } from './Lesson'
 import { Transcribe } from './transcribe'
 import { recommend } from './revisit'
-import { variation } from './variants'
-import { diagramVariation, createFigureVariant, figureCatalog, type FigureKind } from './diagramVariants'
+import { VariantEditor } from './VariantEditor'
 import { questionKey } from './questionLayout'
 
 export interface HistoryViewState {
@@ -54,222 +51,7 @@ const PERIODS: Array<[Period, string]> = [
   ['custom', '自定义'],
 ]
 
-const EXPLICIT_VISUAL_RE =
-  /看图|如图|下图|点子图|方格纸|左图|右图|钟面|统计图|展开图|数轴|计数器|量角器|刻度尺|里程表|沿线|画一个|画一画|阴影|涂色/
 
-function visualRow(row: Entry) {
-  return !!row.ai?.diagram || EXPLICIT_VISUAL_RE.test(row.prompt)
-}
-function localDiagram(row: Entry): Exercise | null {
-  return diagramVariation(row.prompt, row.ai?.topic, row.subject, visualRow(row))
-}
-function requiresVisualComponent(row: Entry) {
-  return Boolean(localDiagram(row)) || EXPLICIT_VISUAL_RE.test(row.prompt)
-}
-function generateLocal(row: Entry): Exercise {
-  const visual = localDiagram(row)
-  if (visual) return visual
-  if (requiresVisualComponent(row)) throw new Error('暂无法安全重建这道图题，请手动编写完整的变式题。')
-  return variation(row.prompt)
-}
-function tryLocal(row: Entry): Exercise {
-  try {
-    return generateLocal(row)
-  } catch {
-    return { prompt: '', answer: '' }
-  }
-}
-
-function Mini({ rows, close, build }: { rows: Entry[]; close: () => void; build: (e: Exam) => void }) {
-  const session = useAccount()
-  const ai = session?.ai?.configured
-  const automatic = !!session?.ai?.vision
-  const [draft, setDraft] = useState(() => rows.map(tryLocal))
-  const [pickedKind, setPickedKind] = useState<Record<number, FigureKind>>({})
-  const [error, setError] = useState(''),
-    [busy, setBusy] = useState(false)
-  const [mode, setMode] = useState(draft.some(item=>item.figure) ? '题图组件变式 · 数据与答案同步生成' : '本地变式')
-  const figures = useMemo(
-    () =>
-      draft.map((item) => {
-        if (!item.figure) return ''
-        try {
-          return textPage(item.prompt, item.figure).url
-        } catch {
-          return ''
-        }
-      }),
-    [draft],
-  )
-  const [previewImg, setPreviewImg] = useState<{ src: string; title: string }>()
-  useEffect(() => {
-    if (automatic) generate()
-  }, [])
-  function replace(i: number, next: Exercise) {
-    setMode('已调整 · 请重新核对答案')
-    setDraft((prev) => prev.map((old, k) => (k === i ? next : old)))
-  }
-  async function generate() {
-    if (!rows.every((r) => r.prompt.trim())) {
-      setError('有题目缺少文字，请先校对原题。')
-      return
-    }
-    setBusy(true)
-    setError('')
-    try {
-      const next = rows.map((r, i) => (requiresVisualComponent(r) ? tryLocal(r) : draft[i]))
-      const textual = rows.map((r, i) => ({ r, i })).filter(({ r }) => !requiresVisualComponent(r))
-      if (textual.length) {
-        const result = await api<{ items: Exercise[] }>('ai/variations', 'POST', {
-          questions: textual.map(({r:{subject,prompt}}) => ({subject,prompt})),
-        })
-        result.items.forEach((item,k)=>{ const slot=expressionSlot(item.prompt); next[textual[k].i]=slot?.conversion&&!slot.value?{...item,prompt:slot.empty}:item })
-      }
-      setDraft(next)
-      setMode(next.some(x=>x.figure) ? '题图组件变式 · 数据与答案同步生成' : automatic ? '模型变式 · 已二次核验答案' : 'DeepSeek 变式')
-      if(next.some(x=>!x.prompt))setError('部分图题尚无匹配的组件，未生成缺少图形的题目。请手工补充完整的题干。')
-    } catch (e) {
-      setError((e as Error).message)
-    } finally {
-      setBusy(false)
-    }
-  }
-  return (
-    <Popup title={rows[0]?.subject + '变式小卷 · ' + rows.length + ' 题'} close={close} wide>
-      <div className="mini-editor">
-        <p className="info">
-          {busy ? '正在生成变式并核验答案…' : mode + '。请核对题干和答案，可直接修改。'}
-          {automatic
-            ? '仅发送题干和学科至已配置的模型。'
-            : ai
-              ? '点击 DeepSeek 改编会发送已选题目的文字与学科。'
-              : '未配置 DeepSeek，使用本地规则及绘图组件生成变式。'}
-          参考答案默认不打印。
-        </p>
-        {busy && (
-          <div className="checking" role="status">
-            <LoaderCircle className="spin" />
-            正在出题，请稍候
-          </div>
-        )}
-        {rows.map((r, i) => (
-          <section key={r.id}>
-            <div className="bar">
-              <b>
-                {i + 1}. {r.subject} · {r.sourceName}
-              </b>
-              <button
-                className="soft-btn small refresh-variant"
-                disabled={busy}
-                onClick={() => {
-                  try {
-                    const chosen = pickedKind[i]
-                    const next = chosen
-                      ? r.subject === '英语'
-                        ? diagramVariation('Look at the picture. 看图写单词。', '', '英语', true) ||
-                          generateLocal(r)
-                        : createFigureVariant(chosen, r.prompt + ' ' + (r.ai?.topic || ''))
-                      : generateLocal(r)
-                    replace(i, next)
-                    setError('')
-                  } catch (e) {
-                    setError((e as Error).message)
-                  }
-                }}
-              >
-                <RefreshCw />
-                换一道
-              </button>
-            </div>
-            {visualRow(r) && <label style={{display:'flex',alignItems:'center',gap:8,margin:'8px 0'}}>
-              <span>绘图题型</span>
-              <select aria-label={'绘图题型 '+(i+1)} value={pickedKind[i] || ''} disabled={busy} onChange={(e)=>{
-                const k=e.target.value as FigureKind | ''
-                setPickedKind((prev) => {
-                  const nextMap = { ...prev }
-                  if (k) nextMap[i] = k
-                  else delete nextMap[i]
-                  return nextMap
-                })
-                if(k) {
-                  const next = r.subject==='英语' ? diagramVariation('Look at the picture. 看图写单词。', '', '英语', true) : createFigureVariant(k,r.prompt+' '+(r.ai?.topic||''))
-                  if(next){replace(i,next);setError('')}
-                }
-              }}>
-                <option value="">自动匹配（可更换）</option>
-                {Object.entries(figureCatalog).filter(([k])=>r.subject==='数学'?!['writing','picture','icons'].includes(k):r.subject==='英语'?k==='icons':['icons','writing','picture'].includes(k)).map(([k,v])=><option key={k} value={k}>{v}</option>)}
-              </select>
-            </label>}
-            <details>
-              <summary>对照原题</summary>
-              <button
-                type="button"
-                className="img-zoom-btn"
-                title="点击放大查看原题图片"
-                onClick={() => setPreviewImg({ src: imageUrl(r), title: `${r.subject} · ${r.sourceName}` })}
-              >
-                <img src={imageUrl(r)} alt="原题" />
-              </button>
-              <p>{r.prompt}</p>
-            </details>
-            <textarea
-              aria-label={'变式题 ' + (i + 1)}
-              value={draft[i].prompt}
-              maxLength={700}
-              disabled={busy}
-              placeholder="本地规则未能改编此题。请先校对题目或在这里手动编写变式。"
-              onChange={(e) => replace(i, { ...draft[i], prompt: e.target.value })}
-            />
-            {figures[i] && <img src={figures[i]} alt="新生成的题干与题图" style={{width:'100%',height:'auto',background:'#fff',border:'1px solid #ddd',borderRadius:8}} />}
-            <textarea
-              className="variant-answer"
-              rows={2}
-              aria-label={'参考答案 ' + (i + 1)}
-              value={draft[i].answer}
-              maxLength={300}
-              disabled={busy}
-              placeholder="参考答案（可选，未知答案请核对后补充）"
-              onChange={(e) => replace(i, { ...draft[i], answer: e.target.value })}
-            />
-          </section>
-        ))}
-        {error && (
-          <p role="alert" className="auth-error">
-            {error}
-          </p>
-        )}
-        <div className="actions end">
-          {ai && (
-            <button className="secondary" disabled={busy} onClick={generate}>
-              {busy ? <LoaderCircle className="spin" /> : <Sparkles />}
-              {automatic ? (error ? '重试生成' : '重新生成') : 'DeepSeek 改编'}
-            </button>
-          )}
-          <button
-            className="primary"
-            disabled={busy || draft.some((x) => !x.prompt.trim())}
-            onClick={async () => {
-              try {
-                build(await practice(rows, draft))
-              } catch (e) {
-                setError((e as Error).message)
-              }
-            }}
-          >
-            保存并排版
-          </button>
-        </div>
-      </div>
-      {previewImg && (
-        <ImageLightbox
-          src={previewImg.src}
-          title={previewImg.title}
-          close={() => setPreviewImg(undefined)}
-        />
-      )}
-    </Popup>
-  )
-}
 
 function inPeriod(ts: number, period: Period, fromDate: string, toDate: string) {
   if (period === 'all') return true
@@ -492,7 +274,7 @@ export function History({
     return parts.join('·') + '错题卷 · ' + items.length + ' 题'
   }
   function variations() {
-    if (selection.length > 5) return fail('变式小卷一次最多 5 道题，请减少选择。')
+    if (selection.length > 20) return fail('变式小卷一次最多 20 道题，请减少选择。')
     const input = selection.length
       ? selection
       : recommend(
@@ -505,7 +287,7 @@ export function History({
       if (list[0]) edit(list[0])
       return
     }
-    if (input.some((r) => !r.prompt.trim())) {
+    if (input.every((r) => !r.prompt.trim())) {
       if (isChild) return fail('所选题目中有未识别文字的图片题，请由家长校对后再生成变式小卷。')
       fail('请先为所选的图片题识别文字。')
       edit(input.find((r) => !r.prompt.trim()))
@@ -1128,7 +910,7 @@ export function History({
           }}
         />
       )}
-      {quiz && <Mini rows={quiz} close={() => setQuiz(undefined)} build={build} />}
+      {quiz && <VariantEditor rows={quiz} close={() => setQuiz(undefined)} build={build} />}
       {deleting && (
         <Popup title="删除错题" close={() => remove(undefined)}>
           <p>确定从账号错题本永久删除这道题吗？本机原卷和已生成的试卷会保留。已学会的题可以选择归档。</p>

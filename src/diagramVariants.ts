@@ -1,53 +1,17 @@
 import type { Illustration } from './paperTypes'
 import type { Exercise } from './bank'
+import type { VariantPlan } from './variants'
+import { Figure, schoolFigure, schoolKind, type FigureData } from './schoolFigures.ts'
 
 /** A printable diagram is data, never a remote URL or user handwriting. */
 export interface QuestionFigure {
+  data?: FigureData
   height: number
   items: Illustration[]
 }
 const W = 1000
 const range = (lo: number, hi: number) => lo + Math.floor(Math.random() * (hi - lo + 1))
 const pick = <T>(a: T[]) => a[range(0, a.length - 1)]
-class Figure {
-  items: Illustration[] = []
-  height: number
-  constructor(height = 300) {
-    this.height = height
-  }
-  box(x: number, y: number, w: number, h: number): Illustration['box'] {
-    return [x, (y * 1000) / this.height, x + w, ((y + h) * 1000) / this.height]
-  }
-  add(icon: string, x: number, y: number, w: number, h: number, text?: string) {
-    this.items.push({ icon, box: this.box(x, y, w, h), ...(text ? { text } : {}) })
-  }
-  label(text: string, x: number, y: number, w = 120, h = 36) {
-    this.add('label', x, y, w, h, text)
-  }
-  line(points: number[]) {
-    // All points use the same physical units, so angles and lengths remain proportional.
-    this.items.push({
-      icon: 'lines',
-      box: [0, 0, 1000, 1000],
-      paths: [points.map((v, i) => (i % 2 === 0 ? v : (v * 1000) / this.height))],
-    })
-  }
-  grid(cols: number, rows: number, step = 42, x = 90, y = 25, dots = false, skipColumn?: number) {
-    if (dots)
-      for (let row = 0; row < rows; row++)
-        for (let col = 0; col < cols; col++)
-          this.add('dot', x + col * step - 4, y + row * step - 4, 8, 8)
-    else {
-      for (let col = 0; col <= cols; col++)
-        if (col !== skipColumn) this.line([x + col * step, y, x + col * step, y + rows * step])
-      for (let row = 0; row <= rows; row++)
-        this.line([x, y + row * step, x + cols * step, y + row * step])
-    }
-  }
-  finish(prompt: string, answer: string): Exercise {
-    return { prompt, answer, figure: { height: this.height, items: this.items } }
-  }
-}
 const fixedIcons: Record<string, string> = {
   苹果: 'apple',
   梨: 'pear',
@@ -152,6 +116,11 @@ const en: Record<string, string> = {
   star: 'star',
 }
 export const figureCatalog = {
+  pictograph: '分组图示统计',
+  shapeCount: '图形分类与计数',
+  views: '观察物体选视图',
+  parallel: '平行与垂直',
+  shop: '文具价签',
   money: '人民币',
   dots: '点子图',
   grid: '方格纸',
@@ -185,27 +154,30 @@ export const figureCatalog = {
 } as const
 export type FigureKind = keyof typeof figureCatalog
 
-function make(kind: FigureKind, input = ''): Exercise {
+function make(kind: FigureKind, input = '', plan?:VariantPlan): Exercise {
+  const school=schoolFigure(kind==='table'?'surveyTable':kind,input,plan)
+  if(school)return school
   if (kind === 'money') {
-    const f = new Figure(245),
-      vals = [1, 2, 5, 10, 50, 100, 500, 1000, 2000, 5000, 10000]
+    const f = new Figure(278),
+      vals = [1, 2, 5, 10, 50, 100, 500, 1000]
     const groups = Array.from({ length: 2 }, () =>
-      Array.from({ length: range(3, 5) }, () => pick(vals.slice(0, 8))),
+      [pick(vals.slice(5)),pick(vals.slice(0,3)),...Array.from({length:range(1,3)},()=>pick(vals))],
     )
     groups.forEach((g, k) => {
       const x = 25 + k * 500
-      f.add('rect', x, 12, 450, 210)
-      f.label(k === 0 ? '左图' : '右图', x + 150, 185, 150, 30)
+      f.line([x,10,x+450,10,x+450,264,x,264,x,10])
+      f.label(k === 0 ? '左图' : '右图', x + 150, 211, 150, 38)
       g.forEach((v, i) => {
         const print = v >= 100 ? v / 100 + '元' : v >= 10 ? v / 10 + '角' : v + '分'
-        const col = i % 3,
-          row = Math.floor(i / 3)
+        const firstRow=Math.ceil(g.length/2), row=i<firstRow?0:1
+        const n=row?g.length-firstRow:firstRow, col=row?i-firstRow:i
+        const width=v>=100?128:82
         f.add(
           v >= 100 ? 'banknote' : 'coin',
-          x + 14 + col * 143,
-          28 + row * 75,
-          v >= 100 ? 130 : 64,
-          62,
+          x + 225+(col-(n-1)/2)*146-width/2,
+          24+row*94,
+          width,
+          82,
           print,
         )
       })
@@ -225,7 +197,7 @@ function make(kind: FigureKind, input = ''): Exercise {
     }
     const total = groups.map((g) => g.reduce((a, b) => a + b, 0))
     return f.finish(
-      '读一读，写一写。左图（　　）元，读作（　　）；右图（　　）元，读作（　　）。',
+      '读一读，写一写。\n左图（　　）元，读作____________。\n右图（　　）元，读作____________。',
       total
         .map((v, i) => (i ? '右图：' : '左图：') + (v / 100).toFixed(2) + '元，' + read(v) + '元')
         .join('；'),
@@ -235,7 +207,7 @@ function make(kind: FigureKind, input = ''): Exercise {
     const rows = range(5, 7),
       cols = range(6, 8),
       f = new Figure(330)
-    f.grid(cols, rows, 42, 280, 26, true)
+    f.grid(cols, rows, 50, 500-(cols-1)*25, 165-(rows-1)*25, true)
     if (!/角/.test(input))
       return f.finish(
         '数一数，这个点阵一共有多少个点？',
@@ -542,33 +514,11 @@ function make(kind: FigureKind, input = ''): Exercise {
     }
     return f.finish('图中阴影部分占整个长方形的几分之几？', n + '/' + d + '（等值分数也正确）。')
   }
-  if (kind === 'table' || kind === 'tally' || kind === 'bar' || kind === 'line' || kind === 'pie') {
+  if (kind === 'bar' || kind === 'line' || kind === 'pie') {
     const values = Array.from({ length: 4 }, () => range(2, 9)),
       names = ['苹果', '梨', '橘子', '香蕉'],
       f = new Figure(kind === 'pie' ? 320 : 300)
-    if (kind === 'table' || kind === 'tally') {
-      f.grid(4, 2, 132, 220, 10)
-      names.forEach((s, i) => {
-        f.label(s, 220 + i * 132, 35, 132, 62)
-        if (kind === 'table') f.label('' + values[i], 220 + i * 132, 168, 132, 62)
-        else {
-          if (!/√|对勾|勾统计/.test(input)) {
-            const count = values[i]
-            if (count >= 5) f.label('正', 232 + i * 132, 175, 46, 42)
-            if (count % 5)
-              f.label(
-                ['', '一', '丅', '下', '止'][count % 5],
-                count >= 5 ? 280 + i * 132 : 232 + i * 132,
-                175,
-                46,
-                42,
-              )
-          } else
-            for (let j = 0; j < values[i]; j++)
-              f.label('√', 230 + i * 132 + (j % 4) * 27, 165 + Math.floor(j / 4) * 35, 26, 30)
-        }
-      })
-    } else if (kind === 'pie') {
+    if (kind === 'pie') {
       const total = pick([40, 60, 80, 100, 120]),
         slices = [
           { name: names[0], pct: 25 },
@@ -662,7 +612,7 @@ function make(kind: FigureKind, input = ''): Exercise {
         { from: 'B市', to: 'D市', d1: ab, d2: ad },
       ])
       return f.finish(
-        `下面是“A市—E市”沿线各大站的火车里程表。\nA市—B市${ab}千米，A市—C市${ac}千米，A市—D市${ad}千米，A市—E市${ae}千米。\n(1) B市到C市有多少千米？\n(2) ${q2.from}到${q2.to}有多少千米？`,
+        `下面是“A市—E市”沿线各大站的火车里程表。\nA市—B市${ab}千米，A市—C市${ac}千米，\nA市—D市${ad}千米，A市—E市${ae}千米。\n(1) B市到C市有多少千米？${/画一画|画图/.test(input)?'画一画，算一算。':''}\n(2) ${q2.from}到${q2.to}有多少千米？`,
         `(1) ${ac}－${ab}＝${ac - ab}（千米）；(2) ${q2.d2}－${q2.d1}＝${q2.d2 - q2.d1}（千米）。`,
       )
     }
@@ -760,11 +710,13 @@ export function diagramVariation(
   topic = '',
   subject = '数学',
   flag = false,
+  plan?:VariantPlan,
 ): Exercise | null {
-  const s = topic + ' ' + prompt
+  const s = prompt + ' ' + topic
+  const special=subject==='数学'?schoolKind(s):undefined
   const visual =
-    flag ||
-    /看图|如图|下面的图|点子图|方格纸|图中|左图|右图|钟面|统计图|在图上|展开图|图形排列|数轴|计数器|量角器|刻度尺|里程表|沿线/.test(
+    flag || (special && special!=='shop') ||
+    /看图|如图|下图|下面的图|画一个|画一画|画出|统计表|价签|点子图|方格纸|图中|左图|右图|钟面|统计图|在图上|展开图|图形排列|数轴|计数器|量角器|刻度尺|里程表|沿线/.test(
       s,
     )
   if (!visual) return null
@@ -782,6 +734,7 @@ export function diagramVariation(
     }
     return null
   }
+  if(special) return schoolFigure(special,s,plan)
   const tests: Array<[RegExp, FigureKind]> = [
     [/人民币|纸币|硬币|读一读.*元/, 'money'],
     [/点子图.*角|角.*点子图/, 'dots'],
@@ -815,6 +768,8 @@ export function diagramVariation(
     ],
     [/数数|数一数|一共多少个|一共有几个/, 'count'],
   ]
-  for (const [re, k] of tests) if (re.test(s)) return make(k, s)
+  for (const [re, k] of tests) if (re.test(s)) return make(k, s,plan)
+  if (plan?.kind && /^(pictograph|surveyTable|tally|shapeCount|views|parallel|shop)$/.test(plan.kind) && /图|表|观察/.test(s))
+    return schoolFigure(plan.kind,s,plan)
   return null
 }

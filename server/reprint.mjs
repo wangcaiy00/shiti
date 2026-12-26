@@ -1,12 +1,13 @@
+import { validatedTableStyle } from '../src/table-style.mjs'
 import { requireThat as check } from './deepseek.mjs'
 
-export const transcriptionGuide = `你是试卷排版员。完整录入整页原印刷内容，按原格式重建未作答的一页。不要解答、修正错选项、改动数据或题号、推断缺失内容。排除手写、批改、学生连线、演算和拍摄背景。只返回 JSON {"blocks":[...]}，按阅读顺序排列。
-块含 type 及适用字段。纯文本保留汉字、单位、标点、题号、分数、小数点；中文句中使用全角标点（，；：。！？），小数点、算式符号与英文单位保持半角。填写处只写（　　）、□ 或 ____，等号后要作答的只写到等号。判断题末尾的（　　）紧跟题干末尾，不要另起一行。页底装订页码（如孤立数字 151）不必作为正文块输出。残缺页眉只录清晰可读的字。不添加原图没有的内容。
-title 整卷标题，section 大题标题，sub 小节标题，text 印刷段落（如“时间：90分钟  满分：100分”副标题或说明）：用 text 字段保留原文，包括题型、序号、说明和分值。务必保留从中间开始的原编号。
-question 单道题：text 为完整原题干（包括印刷题号，题号后空一格，长题干按印刷原行断行）。选项另放在 choices 字符串数组，每项保留 A. 等原标号，cols 为每行选项数；题内表格另填 table 二维字符串数组，逐行逐格原样抄。正字统计须原样保留，最后未满的正字用 一、T、下、止 表示1、2、3、4笔，不得换成数字。不要把图表内容并入题干。
-grid 无边框多栏如口算、比大小、脱式计算、竖式、成组小题：rows 二维字符串数组，按原图从左到右、从上到下逐格抄。同一行多算式不要合成一串，几行几列就排几行几列。比大小填符号处用 ○ 表示（如 15×6 ○ 31×5）。竖式计算每道题放一个格，按换行分三行（若有单位表头则第一行写横向单位如“元 角”或“米 分米”，绝不要竖着拆成“分\n米米”；下一行写被加/被减数如 2.9；最后一行写运算符与第二个数如 + 17.5 或 - 6.8，去掉学生横线下的得数）。保留等号，去掉手写结果。脱式计算每行下设 space 为 3 到 4，竖式设 2 到 3，普通口算设 0。小标题另设 sub 块。table 有框表格也用 rows。match 左右列文字连线题用 rows，逐行左右各一项，保持原顺序，不配对。
-figure 插图、几何图、路线图、看图连线整组图：务必按原卷真实上下位置输出（若图在问题(1)(2)上方，绝不可把图挪到(1)(2)后面；若图在左、表格在右并排，可将图设 column=1、表格设 column=2，随后的小问不填 column）。height 为图高相对版心宽的千分数，items 列全独立部件，每项 {"icon":"图元名","box":[左,上,右,下]}。box 相对本图块横纵各0至1000，左上为原点。路线图或数轴上的站点圆圈 circle 中心必须准确落在折线端点/拐点上，站名 label 放在圆圈正下方不与线条重叠。保留朝向、上下左右位置、数量和视图差别。图片连线题的大场景和所有待连图形、动物等都在一个 figure 内，各自独立。不要用文字代替图，不要画学生连线。可用图元 cat,bird,snail,rabbit,fish,apple,star,tree,house,cube,cylinder,circle,triangle,rect,square,dot,clock,label。house 指定 view 为 perspective（立体）、front（尖顶正面）、side（宽边）或 top（俯视图），door 为 left、right、front 或 none，chimney 为 left、right 或 none，按可见特征区分。逐一检查每个面，看到两堵墙用 perspective，门在哪个面就用对应的 left 或 right。宽墙面没有门时 door 用 none。俯视孔洞要还原。动物只看得到后背时 facing 用 back。动物用 facing 为 left、right 或 back。label 用 text 写原标注。clock 用 text 写时分。可用常见实物 pear,orange,banana,watermelon,strawberry,dog,butterfly,panda,flower,pencil,eraser,ruler,book,backpack,pencilcase,cup,umbrella,car,bus,train,bike,plane,boat,ball,sun,cloud,snow,shirt,shoe,person,music,football,basketball,rope,chicken,duck,grapes,carrot,tomato,table,chair,bottle,hat,moon,cone。货币用 banknote 或 coin，text 仅记录清晰原印刷的单位和面额，如 5元、5角、1分；不要画肖像或真币细节。点阵每个点用 dot，空白方格用 lines。其他图形用 icon 为 lines 的折线，paths 为多条折线数组，每条是 [x1,y1,x2,y2,...]，坐标相对部件内部0到1000。只画原印刷线。不得返回代码、SVG、图片链接。
-通常单栏，不填写 column；若确实左右独立分栏（或图左表右并排），左栏各块 column=1 右栏 column=2。共用标题不填。普通横排多题用 grid。应用题/解决问题可指定 space 为 4 到 6 行留出答题空间。模糊难辨在块上填 uncertain:true；看不清处用□标明。没有习题或正文返回 {"blocks":[]}。完成后逐行核对题号、原选项、表格、各列算式、图形位置和小节标题。`
+export const transcriptionGuide = `你是试卷排版员。完整录入整页原印刷内容，按原格式重建一张【无阴影、无倾斜、无手写笔迹】的全新空白试卷。不要解答、修正错选项、改动数据或题号、推断缺失内容。排除全部学生手写作答、涂改废稿、批改痕迹、学生连线、演算和书缝外相邻另一页露出的残字。输入图片四周若带有 0-1000 蓝色横向与纵向坐标刻度，请严格参照刻度定位插图坐标。只返回 JSON {"blocks":[...]}，按原卷从上到下真实阅读顺序排列。
+块含 type 及适用字段。纯文本保留汉字、单位、标点、题号、分数、小数点；中文句中使用全角标点（，；：。！？），小数点、算式符号与英文单位保持半角。填空括号只写（　　）（若该空需要填写多个月份或较长文字，用长括号（　　　　　　）留足书写宽度）、□ 或 ______（横线填空保留至少6个下划线并保留紧跟的印刷单位或提示词，如“______元  读作：__________元”），等号后要作答的只写到等号。判断题每小题为 question，末尾保留（　　）（去掉学生写的√/×），绝不可把判断题题干本身用于判断正误的等式数字（如“2. 3角7分＝3.7元”“3. 8.4－3.2＝52”）误当成学生作答删掉！页底装订页码不必作为正文块输出。残缺页眉只录清晰可读的字（如“小学数学练习”或“三年级·上册”）。不添加原图没有的内容。
+title 整卷大标题，section 大题标题，sub 小节标题，text 印刷段落（如“时间：90分钟  满分：100分”副标题、页眉或说明）：用 text 字段保留原文，包括题型、序号、说明和分值。务必保留从中间开始的原编号（如页首直接从“(3)”开始的跨页子题）。
+question 单道题：text 为完整原题干（包括印刷题号，题号后空一格）。选项另放在 choices 字符串数组，每项保留 A. 等原标号，cols 为每行选项数；题内表格另填 table 二维字符串数组，逐行逐格原样抄（需要学生手写填写的空白单元格填 ""，绝不可把学生手写的“正”字、“√”或得数抄进空白卷表格！原印刷自带的数据如正字统计才原样保留）。
+grid 无边框多栏如口算、比大小、脱式计算、竖式、插图下方的并排填空横线、成组小题：rows 二维字符串数组，按原图从左到右、从上到下逐格抄。极其重要：① 凡是“在○里填上＞、＜或＝”“比一比”“直接写得数”“用竖式计算”等题，输出完题干后必须紧接着输出 grid 块列出其下方全部印刷算式（比大小填符号处必须用 ○ 表示，如 [["3.15 ○ 3.51", "2.76 ○ 4.03", "2.18 ○ 1.82", "4.33 ○ 4.3"]]），绝不可只输出题干而漏掉下面的算式！② 看图填空题（如人民币“1. 读一读，写一写。”）输出插图 figure 块后，必须紧接着用 grid 块输出插图下方的印刷填空行（如 [["______元  读作：__________元", "______元  读作：__________元"]]），去掉学生手写答案与左侧涂改，绝不可漏掉填空横线与“元/读作”！③“用竖式计算”若原卷印的是横式（如“2.7+3.8=”）下方留白让学生列竖式，则 grid 每格只写印刷横式“2.7+3.8=”并设 space 为 4；仅当原卷本身印好了竖式格式时才按三行写竖式。脱式计算设 space 为 3 到 4，普通口算设 1。table 有框表格（含卷首“题号/得分”表、题目已知数据表、学生待填空白表）均用 rows（学生待填格填 ""）。match 左右列文字连线题用 rows，逐行左右各一项，保持原顺序，不配对。
+figure 插图、人民币纸币硬币图、人物运动场景统计图、商品价格与促销牌插图、文具价格图、几何图、路线图、看图连线整组图：务必按原卷真实上下位置输出，绝不可漏掉任何插图，也绝不可把插图简化成纯文字价格行！对于原卷上任何没有被学生手写连线横穿破坏的印刷插图（包括人民币图、运动人物统计图、文具价格图、购物商品及“促销满30元立减2.4元”爆炸贴整组图等），必须在 figure 块上提供准确的 sourceBox:[左,上,右,下]（0-1000 刻度，紧贴整组印刷插图及图内印刷价格框/促销贴外缘，严禁把上方题干文字或下方小题题干/学生手写算式框入 sourceBox！），系统将直接从原卷高清提取、水平纠偏并白底化该原版插图！同时也可填写 height 与 items 作为矢量备选（或仅提供 sourceBox）。若为看图连线题且学生手写连线横穿插图中间，则不填 sourceBox，改用 items 矢量图元重建：height 为图高相对版心宽的千分数，items 列全独立部件，每项 {"icon":"图元名","box":[左,上,右,下]}。box 相对本图块横纵各0至1000，左上为原点。可用图元 cat,bird,snail,rabbit,fish,apple,star,tree,house,cube,cylinder,circle,triangle,rect,square,dot,clock,label。house 指定 view 为 perspective、front、side 或 top，door 为 left、right、front 或 none，chimney 为 left、right 或 none。动物用 facing 为 left、right 或 back。label 用 text 写原标注。clock 用 text 写时分。可用常见实物 pear,orange,banana,watermelon,strawberry,dog,butterfly,panda,flower,pencil,eraser,ruler,book,backpack,pencilcase,cup,umbrella,car,bus,train,bike,plane,boat,ball,sun,cloud,snow,shirt,shoe,person,music,football,basketball,rope,chicken,duck,grapes,carrot,tomato,table,chair,bottle,hat,moon,cone,banknote,coin,fractionCircle。其他图形用 icon 为 lines 的折线，paths 为多条折线数组 [x1,y1,x2,y2,...]。不得返回代码、SVG、图片链接。
+通常单栏，不填写 column；若确实左右独立分栏，左栏各块 column=1 右栏 column=2。应用题/解决问题务必在每道小题 question 上指定 space 为 4 到 5 行留足答题空间。模糊难辨在块上填 uncertain:true。没有习题或正文返回 {"blocks":[]}。完成后逐项核对：插图有无全部给 sourceBox、比大小 ○ 算式有无漏录、插图下方的填空横线有无漏录、表格待填格是否已清空。`
 
 const kinds = new Set([
   'title',
@@ -89,11 +90,52 @@ export function readPaper(input) {
     if (Number.isFinite(b.space)) out.space = Math.min(18, Math.max(0, Math.round(b.space)))
     if (['grid', 'table', 'match'].includes(b.type)) out.rows = rows(b.rows)
     else if (b.type === 'figure') {
-      assert(Array.isArray(b.items) && b.items.length && b.items.length <= 120)
+      let hasSourceBox = false
+      if (Array.isArray(b.sourceBox) && b.sourceBox.length === 4) {
+        const sb = b.sourceBox.map(Number)
+        if (
+          sb.every((v) => Number.isFinite(v) && v >= 0 && v <= 1000) &&
+          sb[2] - sb[0] >= 25 &&
+          sb[3] - sb[1] >= 16
+        ) {
+          out.sourceBox = sb.map((v) => Math.round(v))
+          hasSourceBox = true
+        }
+      }
+      if (Number.isInteger(b.cropVersion) && b.cropVersion > 0 && b.cropVersion <= 100) out.cropVersion = b.cropVersion
+      if (
+        typeof b.imageUrl === 'string' &&
+        /^data:image\/(?:png|jpeg);base64,[a-zA-Z0-9+/=]+$/.test(b.imageUrl) &&
+        b.imageUrl.length < 2800000
+      ) {
+        out.imageUrl = b.imageUrl
+        if (Number.isFinite(b.imageAspect) && b.imageAspect > 0.03 && b.imageAspect < 12) {
+          out.imageAspect = Number(b.imageAspect)
+        }
+        if (Number.isFinite(b.widthFrac) && b.widthFrac >= 0.15 && b.widthFrac <= 1) {
+          out.widthFrac = Number(b.widthFrac)
+        }
+      }
+      if (Array.isArray(b.figureCaptions) && b.figureCaptions.length >= 2 && b.figureCaptions.length <= 24 && b.figureCaptions.every((v) => typeof v === 'string' && /^\d+(?:\.\d+)?元(?:\/[\p{L}]+)?$/u.test(v)))
+        out.figureCaptions = b.figureCaptions.slice()
+      const hasItems = Array.isArray(b.items) && b.items.length > 0
+      if (Array.isArray(b.items)) {
+        // When items is explicitly passed without a valid sourceBox, enforce strict item validation!
+        if (!hasSourceBox || hasItems) {
+          assert(b.items.length > 0 && b.items.length <= 120)
+          try {
+            out.items = b.items.map(drawing)
+          } catch (err) {
+            if (!hasSourceBox) throw err
+          }
+        }
+      }
+      assert(hasSourceBox || Boolean(out.imageUrl) || Boolean(out.items?.length))
       out.height = Math.max(60, Math.min(1600, Number(b.height) || 260))
-      out.items = b.items.map(drawing)
     } else assert(out.text)
     if (b.table?.length) out.table = rows(b.table)
+    const tableStyle = validatedTableStyle(b.tableStyle, out.table || (b.type === 'table' ? out.rows : undefined))
+    if (tableStyle) out.tableStyle = tableStyle
     if (b.choices?.length) {
       assert(Array.isArray(b.choices) && b.choices.length <= 20)
       out.choices = b.choices.map((v) => plain(v, 800))
@@ -109,6 +151,6 @@ export function readPaper(input) {
     }
     return out
   })
-  assert(JSON.stringify(blocks).length < 90000)
+  assert(JSON.stringify(blocks.map(({ imageUrl: _img, ...rest }) => rest)).length < 90000)
   return { schema: 1, blocks }
 }

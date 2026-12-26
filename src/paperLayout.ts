@@ -1,6 +1,6 @@
 import { drawFigure } from './figures'
 import { wrap } from './questionLayout'
-import { parseVerticalCalc, type Paper, type Block, type Illustration, type VerticalCalc } from './paperTypes'
+import { parseVerticalCalc, type Paper, type Block, type Illustration, type VerticalCalc, type TableStyle } from './paperTypes'
 export { parseVerticalCalc, type VerticalCalc }
 import type { Rect } from './model'
 export type TaskBox = Rect & { prompt: string }
@@ -11,6 +11,34 @@ type Layout = {
   height: number
   footer?: string
   paint: () => void
+}
+
+const figureImageCache = new Map<string, HTMLImageElement>()
+
+export async function preloadPaperImages(paper?: Paper): Promise<void> {
+  if (!paper?.blocks?.length || typeof Image === 'undefined') return
+  const urls = [
+    ...new Set(
+      paper.blocks
+        .map((b) => b.imageUrl)
+        .filter((u): u is string => typeof u === 'string' && u.startsWith('data:image/')),
+    ),
+  ]
+  await Promise.all(
+    urls.map((url) => {
+      const hit = figureImageCache.get(url)
+      if (hit?.complete && hit.naturalWidth > 0) return Promise.resolve()
+      return new Promise<void>((resolve) => {
+        const img = new Image()
+        img.onload = () => {
+          figureImageCache.set(url, img)
+          resolve()
+        }
+        img.onerror = () => resolve()
+        img.src = url
+      })
+    }),
+  )
 }
 
 const serif = '"Times New Roman","SimSun","Songti SC","Noto Serif CJK SC",serif'
@@ -46,9 +74,12 @@ function cleanText(raw: string, blank = '（　　）') {
   return s
 }
 
-// Rich inline symbols: draw crisp writable hollow circles (○/◯) for comparison slots
-// and crisp hollow checkboxes (□/☐) instead of tiny cramped font glyphs.
-const RICH_RE = /([○◯□☐])/
+// Rich inline symbols: draw crisp writable hollow circles (○/◯) for comparison slots,
+// crisp hollow checkboxes (□/☐), and crisp continuous horizontal underlines for ___ blanks.
+const RICH_RE = /([○◯□☐]|_{3,})/
+function underlineWidth(len: number, size: number) {
+  return Math.min(size * 8.5, Math.max(size * 2.4, len * size * 0.5))
+}
 function measureRich(ctx: Ctx, text: string, size: number) {
   if (!RICH_RE.test(text)) return ctx.measureText(text).width
   let total = 0
@@ -56,6 +87,7 @@ function measureRich(ctx: Ctx, text: string, size: number) {
     if (!part) continue
     if (part === '○' || part === '◯') total += size * 1.72
     else if (part === '□' || part === '☐') total += size * 1.12
+    else if (/^_{3,}$/.test(part)) total += underlineWidth(part.length, size)
     else total += ctx.measureText(part).width
   }
   return total
@@ -97,6 +129,16 @@ function drawRichText(
       ctx.save()
       ctx.lineWidth = Math.max(0.8, size * 0.055)
       ctx.strokeRect(cur + (slotW - side) / 2, py - side / 2, side, side)
+      ctx.restore()
+      cur += slotW
+    } else if (/^_{3,}$/.test(part)) {
+      const slotW = underlineWidth(part.length, size)
+      ctx.save()
+      ctx.lineWidth = Math.max(0.85, size * 0.052)
+      ctx.beginPath()
+      ctx.moveTo(cur + size * 0.06, py + size * 0.46)
+      ctx.lineTo(cur + slotW - size * 0.06, py + size * 0.46)
+      ctx.stroke()
       ctx.restore()
       cur += slotW
     } else {
@@ -193,9 +235,18 @@ function drawVerticalCalc(
   ctx.restore()
 }
 
+function isRunningHeader(blocks: Block[], i: number) {
+  if (i !== 0) return false
+  const b = blocks[0]
+  if (b.type !== 'text' || !b.text) return false
+  if (blocks.some((x) => x.type === 'title')) return false
+  const s = b.text.trim()
+  return s.length <= 30 && /(?:练习与测试|小学|年级|上册|下册|北师大|人教|苏教)/.test(s)
+}
+
 function isSubtitle(blocks: Block[], i: number) {
   const b = blocks[i]
-  if (b.type !== 'text' || !b.text) return false
+  if (b.type !== 'text' || !b.text || isRunningHeader(blocks, i)) return false
   const s = b.text.trim()
   if (s.length > 60) return false
   const beforeSection = blocks.slice(0, i).every((x) => x.type !== 'section' && x.type !== 'question')
@@ -326,7 +377,7 @@ function isSubQuestionRow(b?: Block) {
 // Layout uses a 1000-unit-wide *new* sheet. The input to the renderer contains
 // no photo, source canvas, answer mask, or grading data. Typeset before drawing
 // so even a long wrapped stem cannot collide with the following table or row.
-function compose(ctx: Ctx, blocks: Block[], em: number, logical:number): Layout {
+function compose(ctx: Ctx, blocks: Block[], em: number, logical: number, gapScale = 1): Layout {
   const draw: (() => void)[] = [],
     tasks: TaskBox[] = [],
     boxes: Rect[] = []
@@ -359,7 +410,46 @@ function compose(ctx: Ctx, blocks: Block[], em: number, logical:number): Layout 
     boxW: number,
     topY: number,
     compactWidth: boolean,
+    geometry?: TableStyle,
   ) {
+    // A measured source table keeps its original indentation, relative widths,
+    // height, and visible cell boundaries. Never paste pixels containing answers.
+    if (geometry && geometry.columns.length === cols && geometry.heights.length === rows.length) {
+      const available = boxW * geometry.width
+      const startX = boxX + boxW * geometry.left
+      const top = topY + em * 0.22
+      const xs = [startX], ys = [top]
+      const rowHeights = geometry.heights.map(v => available * geometry.aspect * v)
+      for (const c of geometry.columns) xs.push(xs[xs.length - 1] + available * c)
+      const covered = new Set<string>()
+      const cells: {r:number;c:number;rs:number;cs:number;text:string;parts:string[];size:number}[] = []
+      for (let r=0;r<rows.length;r++) for (let c=0;c<cols;c++) {
+        if (covered.has(r+':'+c)) continue
+        const span = geometry.merges.find(m=>m[0]===r&&m[1]===c)
+        const rs=span?.[2]||1, cs=span?.[3]||1
+        for(let i=r;i<r+rs;i++) for(let j=c;j<c+cs;j++) if(i!==r||j!==c) covered.add(i+':'+j)
+        const text=rows[r][c]||''
+        const cw=xs[c+cs]-xs[c]
+        const size = Math.min(em * .94, Math.max(em * .72, cw * .45))
+        const parts=lines(text,size,Math.max(size,cw-em*.35))
+        // Protect long printed labels from clipping while preserving blank-row space.
+        const need=Math.max(em*1.18,parts.length*size*1.26+em*.32)
+        const current=rowHeights.slice(r,r+rs).reduce((sum,v)=>sum+v,0)
+        if(current<need) rowHeights[r+rs-1]+=need-current
+        cells.push({r,c,rs,cs,text,parts,size})
+      }
+      for (const h of rowHeights) ys.push(ys[ys.length-1]+h)
+      for(const {r,c,rs,cs,text,parts,size} of cells){
+        const left=xs[c], t=ys[r], cw=xs[c+cs]-left, h=ys[r+rs]-t
+        draw.push(()=>{ctx.lineWidth=Math.max(.7,em*.045);ctx.strokeRect(left,t,cw,h)})
+        const line=size*1.26
+        if(text.includes('正')&&/^正+[一T丁丅下止]?$/.test(text)&&parts.length===1)
+          draw.push(()=>tally(ctx,text,left+cw/2,t+h/2,size))
+        else parts.forEach((part,k)=>print(part,left+cw/2,t+(h-line*parts.length)/2+line*(k+.52),size,'body','center'))
+      }
+      draw.push(()=>{ctx.lineWidth=Math.max(.85,em*.05);ctx.strokeRect(startX,top,available,ys[ys.length-1]-top)})
+      return ys[ys.length-1]+em*.28
+    }
     const isScoreTable =
       rows.length >= 2 &&
       rows[0].some((c) => /题号|总分/.test(c)) &&
@@ -386,12 +476,19 @@ function compose(ctx: Ctx, blocks: Block[], em: number, logical:number): Layout 
     if (longest > colWidth - pad) size *= Math.max(0.82, (colWidth - pad) / longest)
     let curY = topY + em * (isScoreTable ? 0.3 : 0.22)
     const tableTop = curY
-    for (const row of rows) {
+    for (const [rIdx, row] of rows.entries()) {
       const start = curY
       const cellLines = row.map((s) => lines(s, size, colWidth - pad))
       const line = size * 1.34
-      const height =
-        Math.max(1, ...cellLines.map((c) => c.length)) * line + em * (isScoreTable ? 0.68 : 0.46)
+      const emptyCount = row.filter((s) => !s || !s.trim()).length
+      const isWritableBlankRow = rIdx > 0 && emptyCount >= Math.max(1, Math.ceil(cols * 0.5))
+      const baseHeight =
+        Math.max(1, ...cellLines.map((c) => c.length)) * line + em * (isScoreTable ? 0.76 : 0.48)
+      const height = isScoreTable && rIdx > 0
+        ? Math.max(baseHeight, size * 1.95)
+        : isWritableBlankRow
+          ? Math.max(baseHeight, size * 2.35)
+          : baseHeight
       for (let j = 0; j < cols; j++) {
         const a = startX + colWidth * j,
           text = row[j] || '',
@@ -532,7 +629,7 @@ function compose(ctx: Ctx, blocks: Block[], em: number, logical:number): Layout 
             h: height,
           })
       }
-      y += height + reserved * em * 1.38
+      y += height + reserved * em * 1.38 * gapScale
     }
   }
 
@@ -573,13 +670,44 @@ function compose(ctx: Ctx, blocks: Block[], em: number, logical:number): Layout 
       heading = b.type === 'section',
       title = b.type === 'title',
       sub = b.type === 'sub',
+      runningHeader = isRunningHeader(blocks, index),
       subtitle = isSubtitle(blocks, index)
     if (y > 0) {
-      if (heading) y += em * 0.78
-      else if (sub) y += em * 0.42
+      if (heading) y += em * 0.78 * gapScale
+      else if (sub) y += em * 0.42 * gapScale
       else if (subtitle) y += em * 0.05
-      else if (b.type === 'question') y += em * 0.3
-      else y += em * 0.16
+      else if (b.type === 'question') y += em * 0.32 * gapScale
+      else y += em * 0.18 * gapScale
+    }
+
+    if (runningHeader && b.text) {
+      const hSize = em * 0.84
+      const headerText = b.text.trim()
+      const rightAlign = /年级|上册|下册|版/.test(headerText) && !/练习与测试/.test(headerText)
+      const hy = y + hSize * 0.62
+      draw.push(() => {
+        ctx.save()
+        ctx.fillStyle = '#333'
+        drawRichText(
+          ctx,
+          headerText,
+          rightAlign ? x + w : x,
+          hy,
+          hSize,
+          'heading',
+          rightAlign ? 'right' : 'left',
+        )
+        ctx.strokeStyle = '#bdbdbd'
+        ctx.lineWidth = Math.max(0.75, em * 0.04)
+        ctx.beginPath()
+        ctx.moveTo(x, hy + hSize * 0.68)
+        ctx.lineTo(x + w, hy + hSize * 0.68)
+        ctx.stroke()
+        ctx.restore()
+      })
+      y = hy + hSize * 1.05
+      boxes.push({ x, y: start, w, h: y - start })
+      continue
     }
 
     // Check if this block pairs a compact table with an adjacent or displaced route figure
@@ -694,7 +822,7 @@ function compose(ctx: Ctx, blocks: Block[], em: number, logical:number): Layout 
       draw.push(() => drawFigure(ctx, figItems, x + em * 0.6, figTop, leftW - em * 0.8, actualFigH, em))
       y = Math.max(tableEndY, figTop + actualFigH + em * 0.35)
     } else if (b.table) {
-      matrix(b.table, 'table', Math.max(...b.table.map((r) => r.length)), 0)
+      y = drawTableAt(b.table, Math.max(...b.table.map((r) => r.length)), x, w, y, !columns, b.tableStyle)
     }
 
     if (b.choices?.length) {
@@ -711,14 +839,28 @@ function compose(ctx: Ctx, blocks: Block[], em: number, logical:number): Layout 
         if (/脱式|递等式|简便计算|用你喜欢的方法/.test(prevText)) spaceRows = 3
         else if (isSubQuestionRow(b)) spaceRows = 4
       }
-      matrix(
-        b.rows,
-        b.type === 'match' ? 'match' : b.type === 'table' ? 'table' : 'grid',
-        Math.max(...b.rows.map((r) => r.length)),
-        spaceRows,
-      )
+      if (b.type === 'table') y = drawTableAt(b.rows, Math.max(...b.rows.map((r)=>r.length)), x, w, y, !columns, b.tableStyle)
+      else matrix(b.rows, b.type === 'match' ? 'match' : 'grid', Math.max(...b.rows.map((r) => r.length)), spaceRows)
     }
-    if (b.items?.length) {
+    if (b.imageUrl) {
+      const img = figureImageCache.get(b.imageUrl)
+      const frac = Math.min(0.95, Math.max(0.26, b.widthFrac || 0.78))
+      const drawW = w * frac
+      const aspect =
+        b.imageAspect || (img && img.naturalWidth > 0 ? img.naturalHeight / img.naturalWidth : 0.28)
+      const figH = drawW * aspect
+      const top = y + 0.22 * em
+      const drawX = x + (w - drawW) / 2
+      draw.push(() => {
+        if (!img || !img.naturalWidth) return
+        ctx.save()
+        ctx.imageSmoothingEnabled = true
+        ctx.imageSmoothingQuality = 'high'
+        ctx.drawImage(img, drawX, top, drawW, figH)
+        ctx.restore()
+      })
+      y = top + figH + 0.28 * em
+    } else if (b.items?.length) {
       const figH = ((b.height || 260) * w) / 1000
       const top = y + 0.24 * em
       const figItems = b.items
@@ -759,7 +901,7 @@ function compose(ctx: Ctx, blocks: Block[], em: number, logical:number): Layout 
       ) {
         extraSpace = 3.2
       }
-      y += extraSpace * em * 1.42
+      y += extraSpace * em * 1.42 * gapScale
     }
     if (b.column) columns![b.column - 1] = y
   }
@@ -785,12 +927,29 @@ export function typesetPage(canvas: HTMLCanvasElement, paper: Paper, aspect: num
   ctx.strokeStyle = ctx.fillStyle = '#111'
   const logical = 1000 * aspect,
     usable = logical * 0.915
-  const anchored=paper.blocks.filter(b=>b.position)
-  let size = (anchored.length&&paper.blocks.length<10?31:21.2) * Math.min(1, Math.sqrt(aspect))
-  let flow = compose(ctx, paper.blocks, size,logical)
+  const anchored = paper.blocks.filter((b) => b.position)
+  let size = (anchored.length && paper.blocks.length < 10 ? 31 : 21.2) * Math.min(1, Math.sqrt(aspect))
+  let flow = compose(ctx, paper.blocks, size, logical, 1)
   for (let attempt = 0; flow.height > usable && attempt < 10; attempt++) {
     size *= Math.max(0.64, Math.min(0.975, usable / flow.height))
-    flow = compose(ctx, paper.blocks, size,logical)
+    flow = compose(ctx, paper.blocks, size, logical, 1)
+  }
+  // Gently distribute vertical breathing room when a full multi-question exam sheet
+  // leaves substantial bottom whitespace, so the layout feels like a real printed A4 exam page.
+  if (!anchored.length && paper.blocks.length >= 6 && flow.height < usable * 0.8) {
+    const targetH = usable * 0.86
+    let lo = 1,
+      hi = 1.75
+    for (let step = 0; step < 5; step++) {
+      const mid = (lo + hi) / 2
+      const candidate = compose(ctx, paper.blocks, size, logical, mid)
+      if (candidate.height <= targetH) {
+        flow = candidate
+        lo = mid
+      } else {
+        hi = mid
+      }
+    }
   }
   const fit = Math.min(1, usable / Math.max(1, flow.height))
   const offset = Math.min(logical * 0.048, (logical - fit * flow.height) / 2)

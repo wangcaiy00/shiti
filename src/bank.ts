@@ -48,10 +48,16 @@ export const loadBank = async () => {
 }
 export async function saveEntries(items: Item[], report: (s: string) => void) {
   const saved = new Map<string, string>()
+  if (!items.length) return saved
+  // A cached scan may say "saved" even after the corresponding bank entry
+  // was deleted on this device or another. Only a live server record can
+  // justify skipping the write.
+  const existing = new Map((await loadBank()).map((row) => [row.id, row]))
   for (const [index, { exam, q }] of items.entries()) {
     const entryId = q.sourceId || q.ai?.id || q.id
     const nextPrompt = normalizePromptSlot(q.text || '')
     if (
+      existing.has(entryId) &&
       q.ai?.saved &&
       nextPrompt === q.ai.prompt &&
       !q.adjusted && !q.masks.length &&
@@ -88,6 +94,17 @@ export async function saveEntries(items: Item[], report: (s: string) => void) {
     })
     saved.set(q.id, entryId)
     canvas.width = 1
+  }
+  // Re-collecting a previously mastered item explicitly puts it back into
+  // the active notebook. Never announce success for invisible/missing rows.
+  const ids = [...new Set(saved.values())]
+  const restore = ids.filter((entryId) => existing.get(entryId)?.archived != null)
+  for (let i = 0; i < restore.length; i += 80) {
+    await archive(restore.slice(i, i + 80), false)
+  }
+  const confirmed = new Set((await loadBank()).filter((row) => row.archived == null).map((row) => row.id))
+  if (ids.some((entryId) => !confirmed.has(entryId))) {
+    throw new Error('部分错题尚未实际入库，请重试。')
   }
   return saved
 }

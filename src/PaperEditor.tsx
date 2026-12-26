@@ -143,7 +143,25 @@ export function PaperEditor({ value: b, change, cancel, apply }: Props) {
         </label>
       )}
       {field('rows')}
-      {b.items && <FigureEditor value={b} change={change} />}
+      {b.imageUrl && (
+        <label>
+          插图宽度比例（%）
+          <input
+            type="number"
+            min="25"
+            max="95"
+            step="5"
+            value={Math.round((b.widthFrac || 0.78) * 100)}
+            onChange={(e) =>
+              change({
+                ...b,
+                widthFrac: Math.min(0.95, Math.max(0.25, (+e.target.value || 78) / 100)),
+              })
+            }
+          />
+        </label>
+      )}
+      {Boolean(b.items?.length) && !b.imageUrl && <FigureEditor value={b} change={change} />}
       {['question', 'grid'].includes(b.type) && (
         <label>
           答题留白（行）

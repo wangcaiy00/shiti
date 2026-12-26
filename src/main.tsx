@@ -876,6 +876,7 @@ function App() {
               autoRead.current = ''
               const picked = active.questions.filter((q) => q.selected)
               let nextActive = active
+              let savedCount = 0
               if (record) {
                 try {
                   setBusy('正在收录错题…')
@@ -883,6 +884,8 @@ function App() {
                     picked.map((q) => ({ exam: active, q })),
                     setBusy,
                   )
+                  savedCount = new Set(saved.values()).size
+                  if (!savedCount) throw new Error('没有已成功收录的错题。')
                   nextActive = {
                     ...active,
                     savedToBook: true,
@@ -928,7 +931,7 @@ function App() {
                   subject: sub,
                   seq: (prev?.seq || 0) + 1,
                 }))
-                setNotice(`已存入 ${picked.length} 道${active.subject}错题到错题本`)
+                setNotice(`已存入 ${savedCount} 道${active.subject}错题到错题本`)
                 go('book')
                 return
               }

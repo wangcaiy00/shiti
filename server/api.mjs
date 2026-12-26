@@ -1,4 +1,5 @@
 import { mistakeStore } from './mistakes.mjs'
+import { planVariations, validateQuestions } from './variation-plans.mjs'
 import { analyze, variations, ApiError, requireThat as check } from './deepseek.mjs'
 
 export const paperLimit = 24 * 1024 * 1024
@@ -239,8 +240,19 @@ export async function api(request, context) {
     if (path === '/api/ai/variations' && method === 'POST') {
       await context.limit(user.id)
       const body = await payload(request, 65536)
-      if (service && context.model.vision) return json(await service.variants(body.questions))
-      return json(await variations(context.model, body))
+      const questions = body?.questions
+      validateQuestions(questions)
+      if (body.format === 'plans') return json(await planVariations(context.model, questions))
+      const generate = (batch) => service && context.model.vision
+        ? service.variants(batch)
+        : variations(context.model, { questions: batch })
+      if (questions.length === 1) return json(await generate(questions))
+      // Preserve the original endpoint for old clients while isolating a
+      // rejected exercise from its siblings. Never shift the response order.
+      const generated = await Promise.allSettled(questions.map(q => generate([q])))
+      if (generated.every(r => r.status === 'rejected')) throw generated[0].reason
+      return json({items:generated.map(r => r.status === 'fulfilled' ? r.value.items[0] :
+        {prompt:'',answer:'',error:'本题未通过核验，请单独重试。'})})
     }
     if (path === '/api/mistakes') {
       if (method === 'GET') {

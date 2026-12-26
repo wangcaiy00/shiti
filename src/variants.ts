@@ -1,17 +1,108 @@
 import type { Exercise } from './bank'
 
+export interface VariantPlan {
+  kind?: string
+  values?: number[]
+  labels?: string[]
+  prompt?: string
+  answer?: string
+  error?: string
+}
+const leap = (year:number) => year%400===0 || (year%4===0 && year%100!==0)
+const numberIn = (n:number | undefined, low:number, high:number) =>
+  n !== undefined && Number.isInteger(n) && n>=low && n<=high ? n : low+Math.floor(Math.random()*(high-low+1))
+
+// Generate from the relation expressed in the source. Numbers proposed by the
+// model are bounded inputs. All answers below are recomputed using integers.
+function schoolMath(text:string,plan?:VariantPlan) {
+  const s=text.replace(/\s/g,'')
+  if (/平年/.test(s) && /闰年/.test(s) && /星期|周/.test(s) && /天/.test(s)) {
+    const years = plan?.kind==='days' ? plan.values : []
+    const year = (isLeap:boolean) => {
+      const proposed = years?.find(n => n>=1900 && n<2100 && leap(n)===isLeap && !s.includes(String(n)))
+      if(proposed)return proposed
+      const choices=Array.from({length:60},(_,i)=>1992+i).filter(n=>leap(n)===isLeap&&!s.includes(String(n)))
+      return choices[Math.floor(Math.random()*choices.length)]
+    }
+    const common=year(false), extra=year(true)
+    const lastLeap=s.lastIndexOf('闰年')>s.lastIndexOf('平年')
+    const days=lastLeap?366:365
+    const left=common+'年是平年',right=extra+'年是闰年'
+    return {
+      prompt:(lastLeap?left:right)+'，有（　　）天。\n'+(lastLeap?right:left)+'，有（　　）天，合（　　）个星期零（　　）天。',
+      answer:[lastLeap?365:366,days,Math.floor(days/7),days%7].join('；')+'。每星期7天，'+days+'÷7＝'+Math.floor(days/7)+'余'+days%7+'。'
+    }
+  }
+  const money = s.replace(/^判断题?:?/,'').match(/^(?:(\d{1,2})元)?(?:(\d)角)?(?:(\d)分)?=(\d+(?:\.\d+)?)元(?:[。.]|\(\))*$/)
+  if (money && (money[2] || money[3])) {
+    const raw=plan?.kind==='moneyTruth'?plan.values:[]
+    const digit = (original:string, suggestion?:number) =>{
+      if(!original)return 0
+      const n=numberIn(suggestion,1,9)
+      return n===Number(original)?n%9+1:n
+    }
+    const y=digit(money[1]),j=digit(money[2],raw?.[0]),f=digit(money[3],raw?.[1])
+    const value=y*100+j*10+f, statement=Math.random()<.5?value:y*100+(j*10+f)*10
+    const left=(y?y+'元':'')+(j?j+'角':'')+(f?f+'分':'')
+    return {prompt:left+'＝'+statement/100+'元。（　　）', answer:(statement===value?'√':'×')+'　'+left+'＝'+(value/100).toFixed(2)+'元。'}
+  }
+  if(/连[同着]?[箱筐桶盒袋]|[箱筐桶盒袋]和.*共重/.test(s) && /一半|二分之一/.test(s) &&
+     /千克|公斤|kg/i.test(s) && /原来|原有|原先|空[箱筐桶盒袋]/.test(s)) {
+    const container=s.match(/[箱筐桶盒袋]/)?.[0]||'箱'
+    const goods=container==='桶'?['豆油','牛奶','果汁']:['橙子','梨','苹果','橘子']
+    const available=goods.filter(n=>!s.includes(n))
+    const name=available[Math.floor(Math.random()*available.length)]||'桃子'
+    const v=plan?.kind==='boxHalf'?plan.values:[]
+    const decimal=/\d\.\d/.test(s), scale=decimal?10:1
+    let half=numberIn(v?.[0],8*scale,38*scale), tare=numberIn(v?.[1],1,3*scale)
+    if (decimal && half%10===0)half++
+    if (s.includes(String((half*2+tare)/scale)+'千克'))tare++
+    const before=(2*half+tare)/scale, after=(half+tare)/scale
+    const askBox=/空[箱筐桶盒袋].{0,6}(?:重|多少)/.test(s)
+    return {
+      prompt:'一'+container+name+'连'+container+'重'+before+'千克，取出一半后连'+container+'重'+after+'千克。\n'+(askBox?'空'+container+'重多少千克？':'原来'+name+'重多少千克？'),
+      answer:before+'－'+after+'＝'+half/scale+'（千克），'+(askBox?after+'－'+half/scale+'＝'+tare/scale:half/scale+'＋'+half/scale+'＝'+2*half/scale)+'（千克）。'
+    }
+  }
+}
+
 const int = (max: number) => Math.floor(Math.random() * max) + 1
 const signed = (n: number) => (n < 0 ? ' − ' + Math.abs(n) : ' + ' + n)
 const letters = 'ABCDEFGH'
 
+// A relation with a filled right hand side is a proposition, not a calculation
+// slot. Keep the relation and evaluate it from the generated operands.
+function judgment(raw:string) {
+  const s=raw.replace(/^判断(?:题)?[:：]?/,'').replace(/[。.]?(?:\(\))?$/,'')
+  const expression=s.match(/^(\d{1,4})([+×*÷-])(\d{1,4})([=<>])\d+$/)
+  if(!expression)return null
+  const [,left,op,right,sign]=expression
+  const b=Number(right)+int(3)
+  let a=Number(left)+int(5)
+  if(op==='÷')a=b*Math.max(1,Math.round(a/b))
+  if(op==='-')a=Math.max(a,b)
+  const result=op==='+'?a+b:op==='-'?a-b:op==='÷'?a/b:a*b
+  const stated=sign==='='&&Math.random()<.5?result:result+(result>1&&Math.random()<.5?-1:1)
+  const rightAnswer=sign==='='?result===stated:sign==='>'?result>stated:result<stated
+  const lhs=String(a)+(op==='*'?'×':op)+b
+  return {prompt:lhs+sign+stated+'。（　　）',answer:(rightAnswer?'√':'×')+'　'+lhs+'＝'+result+'。'}
+}
+
 // Local templates keep the mathematical relationship intact. Only change a
 // constraint if the corresponding answer can be recomputed from it.
-export function variation(raw: string): Exercise {
+export function variation(raw: string, subject = '', plan?: VariantPlan, judge=false): Exercise {
   const text = raw
     .normalize('NFKC')
     .replace(/^\s*\d{1,3}\s*[.、)](?!\d)\s*/, '')
     .trim()
   const s = text.replace(/\s/g, '').replace(/[−–]/g, '-')
+  const math = schoolMath(text,plan) || judgment(s)
+  if (math) return math
+  if (subject==='数学' && (judge || /判断|对错/.test(text) || /^[\d.]+[+×*÷-][\d.]+[=<>][\d.]+/.test(s))) {
+    if(plan?.kind==='text' && plan.prompt && plan.answer && /^[√×对错]/.test(plan.answer.trim()))
+      return {prompt:plan.prompt,answer:plan.answer}
+    throw new Error('这道判断题需要核验命题和正误。')
+  }
   const money = s.match(/^(?:(\d{1,2})元)?(?:(\d)角)?(?:(\d)分)?=(?:\(\)|_+|□)?元$/)
   if (money && (money[1] || money[2] || money[3])) {
     const y = money[1] ? ((Number(money[1]) + int(7)) % 9) + 1 : 0
@@ -170,6 +261,10 @@ export function variation(raw: string): Exercise {
       prompt: '木箱在水平地面上受水平向右 ' + v + ' N 的拉力，做匀速直线运动。求摩擦力的大小和方向。',
       answer: v + ' N，水平向左。',
     }
+  }
+  if (subject === '数学') {
+    if (plan?.kind==='text' && plan.prompt && plan.answer) return {prompt:plan.prompt,answer:plan.answer}
+    throw new Error('暂未得到保留原考点的变式，请单独重试。')
   }
   // For choice questions without a verified key, change the format instead
   // of guessing the correct option. The teacher can supply a key in preview.

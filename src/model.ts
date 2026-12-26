@@ -71,6 +71,9 @@ export interface Reading {
   diagram: boolean
   saved?: boolean
   initialDecision?: { verdict: string; basis: string; mark: string; student: string }
+  currencyEvidence?: {certain:boolean; amount?:string|null; reason?:string; denominations:string[]}[]
+  quantityEvidence?: {name:string; count:number|null; method?:string}[]
+  inkEvidence?: { studentStatus?: 'written'|'corrected'|'blank'|'unclear'; discarded?: string[]; evidence?: string; teacherMark?: 'tick'|'cross'|'none'|'unclear'; teacherCorrection?: string }
   originalReading?: { student: string; answer: string; mark: string; confidence: number; reason: string }
   rect: Rect
 }

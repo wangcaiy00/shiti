@@ -22,6 +22,17 @@ function subNumberFromPrompt(prompt) {
   return undefined
 }
 
+function subMarkerIndex(row) {
+  const sn = String(row?.sourceNumber ?? '').normalize('NFKC').trim()
+  const mSn = sn.match(/^[（(]\s*([1-9]\d?)\s*[)）]$/)
+  if (mSn) return Number(mSn[1])
+  if (sn.length === 1 && circled.includes(sn)) return circled.indexOf(sn) + 1
+  const fromPrompt = subNumberFromPrompt(row?.prompt)
+  return fromPrompt ? Number(fromPrompt) : undefined
+}
+
+const isArabicNumber = (v) => /^\d+$/.test(String(v ?? '').trim())
+
 function hasSubMarker(row) {
   const sn = String(row?.sourceNumber ?? '').trim()
   const pr = String(row?.prompt ?? '').trim()
@@ -81,12 +92,39 @@ function isMaterial(row, following) {
   )
 }
 
-function flowOf(row) {
+function flowOf(row, index = -1, allRows = [], materials = []) {
   if (row.flow === 'previous' || row.flow === 'next') return row.flow
   const text = [row.prompt, row.reason].join(' ')
   if (nextPage.test(text)) return 'next'
   if (row.box[1] < 320 && prevPage.test(text)) return 'previous'
   if (row.box[1] < 240 && (lacksContext.test(text) || (!row.prompt && row.student))) return 'previous'
+  // Top-of-page orphan subquestion starting at (2), (3), ②, ③... with no material above it on this page,
+  // or a top item numbered k >= 2 followed on the same page by a top-level item/material numbered <= k
+  // (e.g. "(3) 请提出其他数学问题并解答" at top of P150 followed by "2. 购物").
+  if (index === 0 && row.box[1] < 245 && !row.parentNumber) {
+    const hasAboveMat = materials.some((m) => m.box[1] < row.box[1])
+    if (!hasAboveMat) {
+      const subIdx = subMarkerIndex(row)
+      if (subIdx && subIdx >= 2) return 'previous'
+      const rawN = Number(numberOf(row.sourceNumber))
+      if (Number.isInteger(rawN) && rawN >= 2) {
+        const nextMatNum = Number(
+          materials.find((m) => m.box[1] > row.box[1] && isArabicNumber(m.number))?.number,
+        )
+        const nextRow = allRows[1]
+        const nextRowNum =
+          nextRow && !hasSubMarker(nextRow) && !nextRow.parentNumber
+            ? Number(numberOf(nextRow.sourceNumber))
+            : NaN
+        if (
+          (Number.isInteger(nextMatNum) && nextMatNum <= rawN) ||
+          (Number.isInteger(nextRowNum) && nextRowNum >= 1 && nextRowNum <= rawN)
+        ) {
+          return 'previous'
+        }
+      }
+    }
+  }
   if (
     row.box[3] >= 900 &&
     !row.student &&
@@ -137,7 +175,7 @@ export function organize(result) {
     })
   })
   let prior
-  const items = rows.map((row) => {
+  const items = rows.map((row, rowIdx) => {
     if (!row || !validBox(row.box)) return row
     const split = String(row.sourceNumber ?? '')
       .normalize('NFKC')
@@ -146,14 +184,28 @@ export function organize(result) {
     const promptChild = subNumberFromPrompt(row.prompt)
     const rawNum = numberOf(split?.[2] ?? row.sourceNumber)
     const subMarked = hasSubMarker(row)
-    const flow = flowOf(row)
-    const [l, t, r] = row.box
+    const flow = flowOf(row, rowIdx, rows, materials)
+    const [l, t, r, b] = row.box
     const aboveList = materials
       .filter((m) => m.box[1] < t)
       .sort((a, b) => b.box[1] - a.box[1])
     // Handle VLM putting parent number (e.g. "4") in sourceNumber while prompt starts with "(1)"
     if (!parent && promptChild && rawNum && aboveList[0]?.number === rawNum) {
       parent = rawNum
+    }
+    // Guard against VLM mistakenly tagging top-level question "3. ..." with parentNumber "2"
+    // right after an Arabic-numbered material "2. 购物" whose real subquestions used (1)/(2).
+    if (
+      parent &&
+      isArabicNumber(parent) &&
+      !subMarked &&
+      !/^[（(]/.test(String(row.prompt ?? '').trim()) &&
+      /^([1-9]\d?)\s*[.．、]/.test(String(row.prompt ?? '').trim())
+    ) {
+      const leadTop = Number(String(row.prompt).trim().match(/^([1-9]\d?)\s*[.．、]/)[1])
+      if (leadTop > Number(parent)) {
+        parent = undefined
+      }
     }
     const child = (parent && promptChild && rawNum === parent ? promptChild : rawNum) || promptChild
     const above = parent
@@ -164,17 +216,23 @@ export function organize(result) {
       material = above
     } else if (above && child && !parent && flow !== 'previous') {
       const overlapsX = Math.min(r, above.box[2]) > Math.max(l, above.box[0])
+      const minChildTop = Math.min(above.box[3] - 25, (above.box[1] + above.box[3]) / 2)
       const first =
         overlapsX &&
-        t >= above.box[3] - 25 &&
+        t >= minChildTop &&
+        b > above.box[3] - 10 &&
         t - above.box[3] < 160 &&
         (child === '1' || subMarked)
       const sameRowAsPrior =
         prior?.material === above &&
         Math.abs(t - prior.box[1]) < 95 &&
         (+child === +prior.child + 1 || (subMarked && +child > +prior.child && +child <= +prior.child + 2))
+      // Under an Arabic-numbered material (e.g. "2. 购物", "4. 里程表"), stacked vertical subquestions
+      // must carry a sub-marker like (2) / ②; an un-parenthesized "3." is the next top-level question!
+      const arabicParentRequiresSub = isArabicNumber(above.number)
       const stackedSibling =
         prior?.material === above &&
+        (!arabicParentRequiresSub || subMarked) &&
         t >= prior.box[1] - 25 &&
         t - prior.box[3] < 280 &&
         (+child === +prior.child + 1 || (subMarked && +child > +prior.child && +child <= +prior.child + 2))
@@ -316,15 +374,100 @@ export function organize(result) {
 }
 
 // Printed instructions can be visible to OCR even if the vision model
-// omitted a bare continuation at the top of a page.
+// omitted a bare continuation at the top of a page. Also use OCR prefixes
+// to detach independent top-level questions ("3. ...") that VLM over-attached
+// to an earlier Arabic-numbered material ("2. 购物"), and detect top-of-page
+// parenthesized continuations like "(3) 请提出其他数学问题...".
 export function locatePageEdges(page, spans) {
   if (!spans?.length || !page.items.length) return
+  // Recover the printed parent number when the whole-page model omitted it
+  // or borrowed the previous section number. Match the actual heading text,
+  // not a nearby unrelated number.
+  for (const m of page.materials || []) {
+    if (m.number && isArabicNumber(m.number)) continue
+    const norm = s => String(s || '').normalize('NFKC').replace(/[^\p{L}\p{N}]/gu, '')
+    const title = norm(m.text)
+    const hit = spans.find(s => {
+      const match = s.text.normalize('NFKC').trim().match(/^([1-9]\d?)\s*[.、．]\s*(.{2,})/)
+      const label = match && norm(match[2])
+      return label && title.includes(label) && s.r > m.box[0] && s.l < m.box[2] && Math.abs(s.t-m.box[1]) <= 80
+    })
+    if (!hit) continue
+    m.number = hit.text.normalize('NFKC').trim().match(/^([1-9]\d?)/)[1]
+    for (const q of page.items) {
+      if (q.material !== m) continue
+      const child = String(q.sourceNumber || '').split('-').at(-1)
+      q.parentNumber = m.number
+      if (child) q.sourceNumber = m.number + '-' + child
+    }
+  }
+  // 1. Detach top-level numbered questions ("3. ...", "4. ...", "5. ...") that were
+  // over-attached by the VLM to an Arabic-numbered material ("2. 购物") whose real
+  // subquestions are parenthesized ("(1)", "(2)").
+  const matHasParenChild = new Set()
+  for (const q of page.items) {
+    if (!q.material) continue
+    const [l, t, r, b] = q.box
+    const hit = spans.find(
+      (s) => s.r > l && s.l < r && Math.abs(s.t - t) < 65 && /^[（(]\s*[1-9]\d?\s*[)）]/.test(s.text.trim()),
+    )
+    if (hit || hasSubMarker(q)) matHasParenChild.add(q.material)
+  }
+  let detachedAfter = null
+  for (const q of page.items) {
+    if (!q.material) continue
+    if (detachedAfter && q.material === detachedAfter) {
+      delete q.material
+      delete q.parentNumber
+      if (q.sourceNumber?.includes('-')) q.sourceNumber = q.sourceNumber.split('-').at(-1)
+      q.diagram = false
+      continue
+    }
+    if (!isArabicNumber(q.material.number) && !matHasParenChild.has(q.material)) continue
+    const [l, t, r] = q.box
+    const topSpan = spans.find(
+      (s) =>
+        s.r > l &&
+        s.l < r &&
+        Math.abs(s.t - t) < 55 &&
+        /^([1-9]\d?)\s*[.．、](?!\d)/.test(s.text.normalize('NFKC').trim()),
+    )
+    if (topSpan) {
+      const topNum = topSpan.text.normalize('NFKC').trim().match(/^([1-9]\d?)\s*[.．、]/)[1]
+      if (
+        matHasParenChild.has(q.material) ||
+        (isArabicNumber(q.material.number) && Number(topNum) > Number(q.material.number))
+      ) {
+        detachedAfter = q.material
+        delete q.material
+        delete q.parentNumber
+        q.sourceNumber = topNum
+        q.diagram = false
+      }
+    }
+  }
+
   const first = page.items.toSorted((a, b) => a.box[1] - b.box[1])[0]
   const last = page.items.toSorted((a, b) => b.box[3] - a.box[3])[0]
   const end = spans.find(
     (s) => s.t >= Math.max(680, last.box[1]) && s.t <= last.box[3] + 50 && nextPage.test(s.text),
   )
   if (end && !last.flow) last.flow = 'next'
+
+  // Check if OCR sees a parenthesized subquestion >= (2) right at the top of the page (e.g. "(3)请提出...")
+  if (!first.flow && first.box[1] < 245 && !first.material) {
+    const firstSpan = spans.find(
+      (s) =>
+        s.r > first.box[0] &&
+        s.l < first.box[2] &&
+        Math.abs(s.t - first.box[1]) < 55 &&
+        /^[（(]\s*([2-9]|\d{2})\s*[)）]/.test(s.text.normalize('NFKC').trim()),
+    )
+    if (firstSpan && !page.materials?.some((m) => m.box[1] < first.box[1])) {
+      first.flow = 'previous'
+    }
+  }
+
   const start = spans.find((s) => s.t < 220 && prevPage.test(s.text) && !nextPage.test(s.text))
   if (!start || first.flow === 'previous') return
   const num = start.text.normalize('NFKC').match(/第\s*([1-9]\d{0,2})\s*题/)?.[1]
@@ -359,8 +502,10 @@ export function locatePageEdges(page, spans) {
 export function withMaterial(q, m, delta = 0) {
   if (!m) return
   q.parentNumber = m.number
-  if (q.sourceNumber && m.number && !q.sourceNumber.startsWith(m.number + '-'))
-    q.sourceNumber = m.number + '-' + q.sourceNumber
+  if (q.sourceNumber && m.number) {
+    const child = String(q.sourceNumber).split('-').at(-1)
+    q.sourceNumber = m.number + '-' + child
+  }
   if (m.text && !q.prompt.startsWith(m.text)) q.prompt = (m.text + '\n' + q.prompt).slice(0, 5000)
   q.parts = [{ role: 'material', kind: m.kind, delta, rect: m.rect }, ...(q.parts || [])]
   q.diagram = true
@@ -371,14 +516,36 @@ export function boundaryPlans(a, b) {
   const tail = a.items.toSorted((x, y) => y.box[3] - x.box[3])[0]
   const head = b.items.toSorted((x, y) => x.box[1] - y.box[1])[0]
   if (!head || head.flow === 'next') return []
+  const headChildNum = Number(
+    (head.sourceNumber?.includes('-') ? head.sourceNumber.split('-').at(-1) : head.sourceNumber) ||
+      subNumberFromPrompt(head.prompt),
+  )
+  const tailChildNum = tail
+    ? Number(
+        (tail.sourceNumber?.includes('-') ? tail.sourceNumber.split('-').at(-1) : tail.sourceNumber) ||
+          subNumberFromPrompt(tail.prompt),
+      )
+    : NaN
+  const sharedTail = tail?.parts?.find(p => p.role === 'material' && p.delta === 0)
+  const sameMaterialRect = (m,p) => m.rect && p?.rect &&
+    ['x','y','w','h'].every(k => Math.abs(m.rect[k]-p.rect[k]) < .012)
   const group = a.materials?.find(
     (m) =>
       (m.continues || head.flow === 'previous') &&
-      m.number &&
-      (m.number === head.parentNumber ||
+      ((m.number && (m.number === head.parentNumber ||
         (!head.parentNumber &&
           m.continues &&
-          (head.sourceNumber === '1' || /^[（(]?\d+[)）]/.test(head.prompt)))),
+          (head.sourceNumber === '1' || /^[（(]?\d+[)）]/.test(head.prompt))) ||
+        (!head.parentNumber &&
+          head.flow === 'previous' &&
+          tail?.parentNumber === m.number &&
+          Number.isInteger(headChildNum) &&
+          Number.isInteger(tailChildNum) &&
+          headChildNum === tailChildNum + 1))) ||
+        (!head.parentNumber && head.flow === 'previous' && head.box[1] < 260 &&
+          tail?.box[3] >= 780 && sameMaterialRect(m, sharedTail) &&
+          Number.isInteger(headChildNum) && Number.isInteger(tailChildNum) &&
+          headChildNum === tailChildNum + 1)),
   )
   if (
     group &&
@@ -402,7 +569,7 @@ export function boundaryPlans(a, b) {
       const isSiblingChild =
         item !== head &&
         prevMain &&
-        (item.parentNumber === group.number ||
+        ((group.number && item.parentNumber === group.number) ||
           (!item.parentNumber &&
             Number.isInteger(itemChild) &&
             itemChild === prevChild + 1 &&

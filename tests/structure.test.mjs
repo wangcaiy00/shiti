@@ -323,3 +323,23 @@ test('subsequent subquestions (side-by-side, stacked, circled, or with embedded 
   assert.match(txtRes.items[1].prompt, /买4本笔记本/)
   assert.equal(txtRes.items[1].sourceNumber, '6-2')
 })
+
+test('OCR recovers missing material number and a sequential cross-page child',()=>{
+  const material={kind:'figure',text:'买水果：苹果3元，梨2元。',box:[100,500,900,720]}
+  const page={subject:'数学',materials:[material],items:[
+    {sourceNumber:'七-1',box:[100,730,850,850],prompt:'一共多少钱？',material,student:'5'},
+    {sourceNumber:'七-2',box:[100,860,850,995],prompt:'相差多少？',material,student:'1'},
+  ]}
+  locatePageEdges(page,[{text:'1.买水果。',l:110,t:500,r:280,b:525}])
+  assert.equal(material.number,'1')
+  assert.equal(page.items[1].sourceNumber,'1-2')
+  for(const q of page.items){material.rect={x:.1,y:.5,w:.8,h:.22};withMaterial(q,material)}
+  const next={subject:'数学',materials:[],items:[{sourceNumber:'3',box:[100,50,850,220],flow:'previous',prompt:'提出其他问题并解答。',student:'5'}]}
+  const plans=boundaryPlans(page,next)
+  assert.equal(plans.length,1)
+  assert.equal(plans[0].material,material)
+  assert.equal(plans[0].side,1)
+  const unnamed={...material,number:undefined}
+  const other={...page,materials:[unnamed],items:page.items.map(q=>({...q,parentNumber:undefined}))}
+  assert.equal(boundaryPlans(other,next)[0].material,unnamed)
+})

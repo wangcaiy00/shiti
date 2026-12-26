@@ -75,8 +75,9 @@ function getWorker() {
 let workerQueue = Promise.resolve()
 const WORKER_JOB_TIMEOUT_MS = 45000
 
-function callWorker(payload) {
+function callWorker(payload, deadlineAt) {
   const run = () => {
+    if(Number.isFinite(deadlineAt)&&Date.now()>=deadlineAt)return Promise.resolve(null)
     const w = getWorker()
     if (!w) return Promise.resolve(null)
     if (idleTimer) clearTimeout(idleTimer)
@@ -88,7 +89,7 @@ function callWorker(payload) {
         if (worker === w) worker = null
         w.terminate().catch(() => {})
         reject(new Error('OCR worker timeout'))
-      }, WORKER_JOB_TIMEOUT_MS)
+      }, Math.max(1,Math.min(WORKER_JOB_TIMEOUT_MS,Number.isFinite(deadlineAt)?deadlineAt-Date.now():WORKER_JOB_TIMEOUT_MS)))
       timer.unref()
       pending.set(id, {
         resolve: (v) => {
@@ -277,7 +278,7 @@ export function unrotateBox(box, W, H, angleDeg) {
   ]
 }
 
-export async function preparePageForScan(dataUrl) {
+export async function preparePageForScan(dataUrl, deadlineAt) {
   if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/jpeg;base64,')) return null
   const bytes = Buffer.from(dataUrl.slice(23), 'base64')
   if (bytes.length < 256) return null
@@ -295,7 +296,7 @@ export async function preparePageForScan(dataUrl) {
 
   let firstDet = null
   try {
-    firstDet = await callWorker({ type: 'det', rgb: origRgb, width: W, height: H })
+    firstDet = await callWorker({ type: 'det', rgb: origRgb, width: W, height: H },deadlineAt)
   } catch {
     firstDet = null
   }
@@ -339,7 +340,7 @@ export async function preparePageForScan(dataUrl) {
   }
 }
 
-export async function recognizePageSpans(prepared) {
+export async function recognizePageSpans(prepared, deadlineAt) {
   if (!prepared) return null
   try {
     return await callWorker({
@@ -348,7 +349,7 @@ export async function recognizePageSpans(prepared) {
       width: prepared.width,
       height: prepared.height,
       boxes: prepared.initialBoxes,
-    })
+    },deadlineAt)
   } catch {
     return null
   }
@@ -366,7 +367,7 @@ const isSectionHeader = (text) => {
   if (/^[-—一][、.．\s]*(?:填一填|填空|判断|选择|选一选|计算|应用|解答|口算|操作|解决问题)/.test(s))
     return true
   if (
-    /(?:每空\s*\d+\s*分|每题\s*\d+\s*分|共\s*\d+\s*分|对的画|将正确答案的序号)/.test(s) &&
+    /(?:每空\s*\d*\s*分|每题\s*\d*\s*分|共\s*\d*\s*分|小[题空].*共.*分|对的画|将正确答案的序号)/.test(s) &&
     !/^\d+[.．、]/.test(s)
   )
     return true
@@ -379,6 +380,18 @@ const isPageHeader = (text) =>
 const isPageFooter = (s) =>
   (s.t > 860 && s.r - s.l < 130 && (s.l > 780 || s.r < 220)) ||
   (s.b < 30 && s.r - s.l < 250 && /练习|测试|年级/.test(s.text))
+
+// Spans peeking in from the facing page across a book gutter/edge (e.g. x < 78 on far left
+// or x > 926 touching far right edge 988..1000). Real right-aligned judgment brackets sit inside ~830..955.
+const isAdjacentPageBleed = (s) =>
+  (s.l <= 22 && s.r <= 78) || (s.l >= 926 && s.r >= 986) || s.l >= 955
+
+const isRightMarginAnswerSpan = (s) => {
+  if (s.l < 730 || s.r > 975 || s.r - s.l > 165) return false
+  const t = (s.text || '').normalize('NFKC').trim()
+  if (!t || t.length > 6) return false
+  return /^[（(]?\s*[√✓✔×✕✖xXvV对错A-Ha-h]?\s*[)）]?$/.test(t)
+}
 
 function charOverlap(spanClean, targetClean) {
   if (!spanClean || !targetClean) return 0
@@ -404,19 +417,20 @@ export function alignQuestionBoxes(items, spans, W, H, angleDeg = 0) {
     return items.map((q) => ({ levelBox: q.box, box: unrotateBox(q.box, W, H, angleDeg), grounded: false }))
   }
   const filteredSpans = spans
-    .filter((s) => !isPageFooter(s))
+    .filter((s) => !isPageFooter(s) && !isAdjacentPageBleed(s))
     .sort((a, b) => a.t - b.t || a.l - b.l)
+  if (!filteredSpans.length) {
+    return items.map((q) => ({ levelBox: q.box, box: unrotateBox(q.box, W, H, angleDeg), grounded: false }))
+  }
+  const pageMaxRight = Math.min(975, Math.max(880, ...filteredSpans.map((s) => s.r)))
 
-  // Detect shared parent instruction headers (e.g. multiple sub-problems under
-  // "2. 脱式计算。" or "1. 在○里填上..." or "3. 我会算。") so each grid cell aligns
-  // to its OWN expression (e.g. "940-352-180") instead of snapping back to the
-  // section heading on the far left!
+  // Detect shared parent instruction headers (e.g. multiple consecutive sub-problems under
+  // "2. 脱式计算。" or "1. 在○里填上..."). Never confuse two separate sections that both number
+  // their questions 1..6 (e.g. "一、填一填 1..6" and "二、判断 1..6") with a shared grid number!
   const firstLineCounts = new Map()
-  const srcNumCounts = new Map()
   for (const q of items) {
     const l0 = cleanCompare((q.prompt || '').split('\n')[0] || '')
     if (l0) firstLineCounts.set(l0, (firstLineCounts.get(l0) || 0) + 1)
-    if (q.sourceNumber) srcNumCounts.set(q.sourceNumber, (srcNumCounts.get(q.sourceNumber) || 0) + 1)
   }
   const itemBodyPrompts = items.map((q) => {
     const lines = (q.prompt || '')
@@ -429,7 +443,15 @@ export function alignQuestionBoxes(items, spans, W, H, angleDeg = 0) {
     }
     return q.prompt || ''
   })
-  const itemHasSharedNum = items.map((q) => Boolean(q.sourceNumber && (srcNumCounts.get(q.sourceNumber) || 0) >= 2))
+  const itemHasSharedNum = items.map((q, i) => {
+    if (!q.sourceNumber) return false
+    // Only count as shared number when an immediately adjacent item (or same vertical band) has the exact same sourceNumber
+    return items.some((other, k) => {
+      if (k === i || other.sourceNumber !== q.sourceNumber) return false
+      if (Math.abs(k - i) === 1) return true
+      return Math.abs(other.box[1] - q.box[1]) < 90
+    })
+  })
   const itemIsGridCell = items.map((q, i) => {
     const [ql, qt, qr, qb] = q.box
     if (itemHasSharedNum[i] || qr - ql < 460) return true
@@ -460,13 +482,15 @@ export function alignQuestionBoxes(items, spans, W, H, angleDeg = 0) {
     const head = itemHeads[i],
       full = itemPromptCleans[i],
       srcNum = itemHasSharedNum[i] ? undefined : String(q.sourceNumber || '').split('-').at(-1)
-    // Guard against matching far-away OCR spans in other sections or other columns
-    const maxYDrift = isCell ? Math.max(90, vlmH * 1.1) : Math.max(165, vlmH * 1.45)
-    const padX = isCell ? 45 : 80
+    // Guard against matching far-away OCR spans in other sections or other columns.
+    // Allow generous vertical drift for full-width rows because VLM ruler estimates on tilted
+    // workbook photos can drift by 80–180 units toward the bottom of the page.
+    const maxYDrift = isCell ? Math.max(95, vlmH * 1.15) : Math.max(215, vlmH * 1.65)
+    const padX = isCell ? 45 : 95
     for (let j = 0; j < M; j++) {
       const s = filteredSpans[j],
         sc = spanCleans[j]
-      if (!sc || isPageHeader(s.text)) continue
+      if (!sc || isPageHeader(s.text) || isRightMarginAnswerSpan(s)) continue
       if (Math.min(qr + padX, s.r) - Math.max(ql - padX, s.l) < 0) continue
       if (Math.abs(s.t - qt) > maxYDrift) continue
       if (isCell) {
@@ -586,9 +610,39 @@ export function alignQuestionBoxes(items, spans, W, H, angleDeg = 0) {
   }
 
   const members = Array.from({ length: N }, (_, i) => (validAnchor[i] ? [validAnchor[i]] : []))
+  const claimedRightSpans = new Set()
+
+  // Pair right-aligned judgment / choice brackets (e.g. far-right "(×)" / "(√)" at x≈850..945)
+  // 1-to-1 with their corresponding full-width question row anchors, accounting for slight page tilt.
+  const rightSpans = filteredSpans.filter(
+    (s) => !anchorSet.has(s) && !headerSet.has(s) && isRightMarginAnswerSpan(s),
+  )
+  let lastPairedAnchorIdx = -1
+  for (const rs of rightSpans) {
+    const rCy = (rs.t + rs.b) / 2
+    let bestI = -1,
+      bestDist = 44
+    for (let i = Math.max(0, lastPairedAnchorIdx + 1); i < N; i++) {
+      const a = validAnchor[i]
+      if (!a || itemIsGridCell[i] || a.r > rs.l + 15) continue
+      const aCy = (a.t + a.b) / 2
+      // On slightly tilted pages, right margin can sit up to ~25 units higher or lower than left stem
+      const dist = Math.abs(rCy - aCy)
+      if (dist < bestDist) {
+        bestDist = dist
+        bestI = i
+      }
+    }
+    if (bestI >= 0) {
+      members[bestI].push(rs)
+      claimedRightSpans.add(rs)
+      lastPairedAnchorIdx = bestI
+    }
+  }
+
   for (let j = 0; j < M; j++) {
     const s = filteredSpans[j]
-    if (anchorSet.has(s) || headerSet.has(s)) continue
+    if (anchorSet.has(s) || headerSet.has(s) || claimedRightSpans.has(s)) continue
     const sc = spanCleans[j]
     const cy = (s.t + s.b) / 2,
       cx = (s.l + s.r) / 2
@@ -644,7 +698,13 @@ export function alignQuestionBoxes(items, spans, W, H, angleDeg = 0) {
           continue
         const textSim = charOverlap(sc, itemCleans[i])
         const insideStrict = cy >= a.t - 2 && cy <= nextTop - 2
-        candidates.push({ i, textSim, insideStrict, distToAnchor: Math.abs(cy - (a.t + a.b) / 2) })
+        const diagramAnswerLine = items[i].diagram && cy >= a.t && cy <= nextTop + 14 && s.t < nextTop
+        candidates.push({
+          i,
+          textSim,
+          insideStrict: insideStrict || diagramAnswerLine,
+          distToAnchor: Math.abs(cy - (a.t + a.b) / 2),
+        })
       }
     }
     if (!candidates.length) continue
@@ -662,9 +722,17 @@ export function alignQuestionBoxes(items, spans, W, H, angleDeg = 0) {
   }
 
   return items.map((q, i) => {
+    const clampedVlmBox = [
+      q.box[0],
+      q.box[1],
+      Math.min(q.box[2], Math.max(q.box[0] + 40, pageMaxRight + 16)),
+      q.box[3],
+    ]
     const anchor = validAnchor[i]
-    if (!anchor) return { levelBox: q.box, box: unrotateBox(q.box, W, H, angleDeg), grounded: false }
-    const [ql, qt, qr, qb] = q.box
+    if (!anchor)
+      return { levelBox: clampedVlmBox, box: unrotateBox(clampedVlmBox, W, H, angleDeg), grounded: false }
+    const [ql, qt, qrRaw, qb] = clampedVlmBox
+    const qr = qrRaw
     const vlmW = Math.max(20, qr - ql),
       vlmH = Math.max(15, qb - qt)
     const isCell = itemIsGridCell[i]
@@ -709,15 +777,18 @@ export function alignQuestionBoxes(items, spans, W, H, angleDeg = 0) {
       // Keep bottom generous enough to cover student's handwritten work right below a grid expression
       const cellLimit = Math.min(hardBottom, nextAnchorTop)
       bottom = Math.max(bottom, Math.min(cellLimit, qb))
+    } else if (/解决问题|[？?]/.test(q.prompt) && nextAnchorTop < 1000 && qb > bottom) {
+      // Word problems have multi-line handwritten equations & "答：..." below the printed stem
+      bottom = Math.max(bottom, Math.min(hardBottom, nextAnchorTop - 2, qb))
     }
     top = Math.max(prevHeaderBottom ? prevHeaderBottom + 1 : 0, Math.max(0, top - 3))
     bottom = Math.min(hardBottom, Math.max(top + 16, bottom + 4))
     if (isCell) {
       left = Math.max(0, left - 10)
-      right = Math.min(1000, right + 14)
+      right = Math.min(pageMaxRight + 14, right + 14)
     } else {
       left = Math.max(0, Math.min(left - 12, ql))
-      right = Math.min(1000, Math.max(right + 18, qr))
+      right = Math.min(pageMaxRight + 16, Math.max(right + 14, qr))
     }
 
     // Fail-safe explosion/drift guard: if OCR alignment severely bloated or shifted

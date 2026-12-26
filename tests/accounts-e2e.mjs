@@ -171,8 +171,32 @@ try {
   await page.getByRole('button', { name: '上传试卷' }).first().click()
   await (await parentChoose).setFiles([origImg])
   await page.locator('.review .question').first().waitFor({ timeout: 20000 })
+  // Simulate deletion from the notebook while this original-paper review
+  // still has stale "saved" flags. Clicking save must put the missing row
+  // back by its original ID, not report success without a database row.
+  await page.waitForFunction(async () => {
+    const session = await fetch('/api/session').then(r => r.json())
+    if (!session.user?.id) return false
+    const list = await fetch('/api/mistakes', {headers:{'X-Shiti-Request':'1','X-Shiti-User':session.user.id}}).then(r=>r.json())
+    return list.items?.length === 1
+  }, { timeout: 20000 })
+  const missingId = await page.evaluate(async () => {
+    const {user} = await fetch('/api/session').then(r => r.json())
+    const headers={'X-Shiti-Request':'1','X-Shiti-User':user.id}
+    const {items} = await fetch('/api/mistakes',{headers}).then(r=>r.json())
+    const id=items[0].id
+    const removed=await fetch('/api/mistakes/'+id,{method:'DELETE',headers})
+    if(!removed.ok)throw Error('test deletion failed')
+    return id
+  })
   await page.locator('.review .cta .primary').first().click()
   await page.locator('.history .note').first().waitFor()
+  const savedIds=await page.evaluate(async()=>{
+    const {user}=await fetch('/api/session').then(r=>r.json())
+    const {items}=await fetch('/api/mistakes',{headers:{'X-Shiti-Request':'1','X-Shiti-User':user.id}}).then(r=>r.json())
+    return items.map(row=>row.id)
+  })
+  assert.deepEqual(savedIds,[missingId])
 
   // Open Profile -> check Family tab shows both parent_a and child_a
   await page.locator('.avatar').click()

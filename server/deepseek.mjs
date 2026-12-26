@@ -117,8 +117,42 @@ export async function variations(config, { questions }) {
   )
   return { items: items.map(({ prompt, answer }) => ({ prompt, answer })) }
 }
-export async function complete(config, messages, structured = false) {
-  const signal = AbortSignal.timeout(config.timeoutMs)
+// Limit concurrent recognition calls from multiple pages. Queue time is part
+// of the per-page deadline, not another unrestricted model timeout.
+let activeRecognition = 0
+const recognitionWaiters = []
+async function acquireRecognition(deadlineAt) {
+  if (!Number.isFinite(deadlineAt)) return () => {}
+  const remaining = deadlineAt - Date.now()
+  if (remaining <= 0) throw new ApiError(504, '识别时间预算已用完')
+  if (activeRecognition >= 4) {
+    await new Promise((resolve,reject)=>{
+      const waiter={resolve:()=>{clearTimeout(timer);resolve()}}
+      const timer=setTimeout(()=>{
+        const i=recognitionWaiters.indexOf(waiter)
+        if(i>=0)recognitionWaiters.splice(i,1)
+        reject(new ApiError(504,'识别排队超时'))
+      },remaining)
+      recognitionWaiters.push(waiter)
+    })
+  } else activeRecognition++
+  if(Date.now()>=deadlineAt){releaseRecognition();throw new ApiError(504,'识别时间预算已用完')}
+  return releaseRecognition
+}
+function releaseRecognition(){
+  const waiter=recognitionWaiters.shift()
+  if(waiter)waiter.resolve()
+  else activeRecognition=Math.max(0,activeRecognition-1)
+}
+export async function complete(config,messages,structured=false){
+  const release=await acquireRecognition(config.deadlineAt)
+  try{return await completeRequest(config,messages,structured)}
+  finally{release()}
+}
+async function completeRequest(config, messages, structured = false) {
+  const remaining=Number.isFinite(config.deadlineAt)? config.deadlineAt-Date.now():config.timeoutMs
+  if(remaining<=0)throw new ApiError(504,'识别时间预算已用完')
+  const signal = AbortSignal.timeout(Math.max(1,Math.min(config.timeoutMs,remaining)))
   let result
   const isOfficialDeepSeek = /(?:^|\.)deepseek\.com$/i.test(new URL(config.endpoint).hostname)
   const disableThinking =

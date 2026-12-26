@@ -8,6 +8,15 @@ export interface Illustration {
   text?: string
   paths?: number[][]
 }
+export interface TableStyle {
+  version: number
+  width: number
+  left: number
+  aspect: number
+  columns: number[]
+  heights: number[]
+  merges: number[][]
+}
 export interface Block {
   type: 'title' | 'section' | 'sub' | 'text' | 'question' | 'grid' | 'table' | 'match' | 'figure'
   text?: string
@@ -15,7 +24,14 @@ export interface Block {
   cols?: number
   rows?: string[][]
   table?: string[][]
+  tableStyle?: TableStyle
   items?: Illustration[]
+  sourceBox?: [number, number, number, number]
+  imageUrl?: string
+  figureCaptions?: string[]
+  cropVersion?: number
+  imageAspect?: number
+  widthFrac?: number
   height?: number
   column?: 1 | 2
   space?: number
@@ -85,6 +101,7 @@ export function parseVerticalCalc(raw: string): VerticalCalc | null {
 }
 
 export const drawingNames: Record<string, string> = {
+  kickBall:'踢足球', swimmer:'游泳', skipping:'跳绳', kickShuttle:'踢毽子',
   house: '房屋',
   cat: '小猫',
   bird: '小鸟',

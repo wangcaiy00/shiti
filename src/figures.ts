@@ -3,6 +3,10 @@ import type { Illustration } from './paperTypes'
 // Reusable line art. Positions, viewing angles, contents and labels belong to the
 // transcription. Only these local paths and validated numeric points are drawn.
 const art: Record<string, string> = {
+  kickBall:'M38 5a11 11 0 1 0 .1 0 M38 29l-8 28-18 33 M31 57l20 9 15-11 M12 39l23-5 22 15 M80 61a14 14 0 1 0 .1 0 M77 71l7 1 2 7-6 4-6-4Z',
+  swimmer:'M68 29a12 12 0 1 0 .1 0 M6 57l37-17 16 14 M20 50l16-32 19 9 M5 65q11-11 22 0t22 0t22 0t22 0 M5 81q11-11 22 0t22 0t22 0t22 0',
+  skipping:'M50 12a10 10 0 1 0 .1 0 M50 33v25l-14 12 8 10 M50 58l14 12-7 10 M20 50l30-11 30 11 M20 50C-25 114 125 114 80 50',
+  kickShuttle:'M38 4a11 11 0 1 0 .1 0 M38 28l8 30-11 35 M46 58l17-5 18 9 M10 40l31-6 24 5 M78 41l-8-20 10 7 8-11-4 24z M78 44h6',
   pear:'M50 24 Q65 16 70 40 Q74 51 85 62 Q102 94 52 97 Q2 97 15 65 Q28 49 31 34 Q35 17 50 24 Z M50 23 L55 5 Q75 3 77 16 L55 16',
   orange:'M50 14 Q97 14 97 57 Q97 99 50 99 Q3 99 3 57 Q3 14 50 14 Z M50 14 L56 2 M55 12 Q80 0 83 16 Z',
   banana:'M13 13 Q30 76 68 65 Q90 54 94 21 L100 25 Q98 80 60 94 Q20 100 4 19 Z M14 32 Q30 84 63 77',
@@ -214,7 +218,7 @@ export function drawObject(
         ctx.textAlign = 'center'; ctx.textBaseline = 'middle'
         ctx.fillText('学习示意', 50, 24)
       } else dot(50,50,46,false)
-      ctx.font = 'bold 26px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'
+      ctx.font = 'bold 33px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'
       ctx.fillText(item.text || '', 50, icon === 'banknote' ? 62 : 50, 82)
     } else if (icon === 'house') house(ctx, item)
     else if (icon === 'rect' || icon === 'square') ctx.strokeRect(1, 1, 98, 98)
@@ -249,6 +253,7 @@ export function drawObject(
         ctx.translate(100, 0)
         ctx.scale(-1, 1)
       }
+      if (['kickBall','swimmer','skipping','kickShuttle'].includes(icon)) ctx.lineWidth=4.1
       ctx.stroke(new Path2D(art[icon]))
       if (icon === 'bird') dot(73, 28, 4.6)
       if (icon === 'snail') {

@@ -1311,6 +1311,20 @@ export function Review({
                               <div className="reading-row">
                                 <span>{q.ai.topic}</span> · 孩子作答：<b>{q.ai.student || '未作答'}</b>
                               </div>
+                              {q.ai.currencyEvidence?.length ? (
+                                <div className="reading-row">币面核验：
+                                  {q.ai.currencyEvidence.map((g, i) => <div key={i}>{q.ai?.currencyEvidence?.length === 2 ? (i === 0 ? '左图：' : '右图：') : ''}{g.denominations.join('、') || '未定位'}{g.certain ? '，合计 ' + g.amount + ' 元' : '（' + (g.reason || '面额待核对') + '）'}</div>)}
+                                </div>
+                              ) : null}
+                              {q.ai.quantityEvidence?.length ? (
+                                <div className="reading-row">图中数量：<b>{q.ai.quantityEvidence.map(g => g.name + ' ' + (g.count ?? '待核验')).join('；')}</b></div>
+                              ) : null}
+                              {q.ai.inkEvidence?.discarded?.length ? (
+                                <div className="reading-row">黑笔划去：<span>{q.ai.inkEvidence.discarded.join('；')}</span>（不计作答）</div>
+                              ) : null}
+                              {q.ai.inkEvidence?.teacherCorrection && (
+                                <div className="reading-row">红笔补写：<b>{q.ai.inkEvidence.teacherCorrection}</b>（与学生作答分开）</div>
+                              )}
                               {q.ai.originalReading &&
                                 q.ai.initialDecision &&
                                 (q.ai.initialDecision.verdict !== q.ai.verdict ||

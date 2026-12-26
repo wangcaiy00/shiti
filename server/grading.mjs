@@ -1,3 +1,7 @@
+import { readCurrencyPanels } from './currency-vision.mjs'
+import { wantsCurrencyFacts, gradeCurrencyPanels } from './currency-grade.mjs'
+import { wantsGroupCount, readGroupCounts, readTallyTable, supportsCountAnswer, countAnswer } from './visual-quantity.mjs'
+import { separateInk, readStudentInk, readTeacherInk } from './ink-evidence.mjs'
 import { compositeCrop } from './crop.mjs'
 import { locatePageEdges, organize, toRect, validBox, withMaterial } from './structure.mjs'
 import { moneyConversion, normalizePromptSlot, splitResponse } from '../src/responseSlots.mjs'
@@ -237,11 +241,36 @@ export function arithmetic(prompt) {
 }
 
 const normBool = (s) => {
-  const t = (s || '').normalize('NFKC').trim().toLowerCase()
-  if (/^[√✓✔对正确t]$/.test(t)) return '√'
-  if (/^[×✕✖x错错误f]$/.test(t)) return '×'
+  const t = (s || '').normalize('NFKC').trim().toLowerCase().replace(/^\(\s*|\s*\)$/g,'')
+  if (/^(?:[√✓✔对t]|正确)$/.test(t)) return '√'
+  if (/^(?:[×✕✖x错f]|错误)$/.test(t)) return '×'
   return null
 }
+// A mathematical proposition can be checked without another model request.
+// Only accept a complete, unambiguous relation with compatible units.
+export function exactBooleanAnswer(prompt) {
+  const m=String(prompt||'').normalize('NFKC').trim().replace(/[。.]$/,'').match(/^(.+?)\s*([=<>≤≥])\s*(.+)$/)
+  if(!m)return null
+  const sides=[m[1],m[3]].map(s=>{
+    const n=parseNumberWithUnit(s)
+    return moneyConversion(s+'=（ ）元')||evaluateExpression(s)||(n?{value:n.num,unit:n.unit,display:n.raw||String(n.num)+n.unit}:null)
+  })
+  if(sides.some(x=>!x)||sides[0].unit!==sides[1].unit)return null
+  const a=Number(sides[0].value),b=Number(sides[1].value)
+  if(!Number.isFinite(a)||!Number.isFinite(b))return null
+  const yes=m[2]==='='?a===b:m[2]==='<'?a<b:m[2]==='>'?a>b:m[2]==='≤'?a<=b:a>=b
+  return {answer:yes?'√':'×',explanation:sides[0].display+' '+m[2]+' '+sides[1].display+'，'+(yes?'成立':'不成立')}
+}
+const strictBoolMark = (s) => {
+  const t = (s || '').normalize('NFKC').trim()
+  return /^[（(]?\s*(?:[√✓✔×✕✖对错]|正确|错误)\s*[)）]?$/.test(t)
+}
+const isBooleanItem = (q) =>
+  /判断|对错|正误/.test(q.topic || '') ||
+  strictBoolMark(q.student) ||
+  strictBoolMark(q.answer) ||
+  strictBoolMark(q.originalReading?.student) ||
+  strictBoolMark(q.originalReading?.answer)
 const normChoice = (s) => {
   const m = (s || '').normalize('NFKC').trim().match(/^[（(]?\s*([A-H])\s*[)）]?$/i)
   return m ? m[1].toUpperCase() : null
@@ -356,6 +385,7 @@ function readRecheck(r) {
     studentCorrect: r.studentCorrect,
     reason: field(r.reason ?? '', 300),
     confidence: r.confidence,
+    ...(typeof r.prompt === 'string' && r.prompt.trim() && r.prompt.length <= 3000 ? { prompt: r.prompt.trim() } : {}),
   }
 }
 
@@ -385,6 +415,52 @@ async function verifyDetailed(config, items) {
   })
 }
 
+export function preserveDiagramBox(initial, aligned) {
+  const [l,t,r,b]=initial, [x,y,z,w]=aligned
+  const overlapX=Math.min(r,z)-Math.max(l,x), overlapY=Math.min(b,w)-Math.max(t,y)
+  if(overlapX<=0||overlapY<=0) return initial
+  return [Math.min(l,x),Math.min(t,y),Math.max(r,z),Math.max(b,w)]
+}
+export function needsIndependentInkReading(q) {
+  if(q.flow)return false
+  const text=[q.student,q.reason,q.originalReading?.student,q.originalReading?.reason].join(' ')
+  return /划[掉去]|涂改|订正|改写|废稿|覆盖|不够.{0,80}够/.test(text) ||
+    (q.diagram && /人民币|纸币|硬币|读一读.{0,6}写一写/.test(q.prompt||'')) ||
+    (!!q._redInfo?.hasLocalRedMark && !['tick','cross'].includes(q.mark)) ||
+    (!!q._redInfo?.hasLocalRedMark && q.originalReading?.mark!==q.mark)
+}
+export function applyIndependentInk(q, student, teacher) {
+  const before=q.student
+  if(teacher && teacher.confidence>=.80){
+    q.mark=teacher.mark
+    q.inkEvidence={...q.inkEvidence,teacherMark:teacher.mark,teacherCorrection:teacher.correction||''}
+  }
+  if(student&&student.confidence>=.80 && ['written','corrected'].includes(student.status)&&student.student){
+    q.inkEvidence={...q.inkEvidence,studentStatus:student.status,discarded:student.discarded,evidence:student.evidence}
+    // A local transcription that only says an answer is missing is not
+    // enough to erase a full-page answer. A partially answered multi-blank
+    // item with separately confirmed red ink is real evidence of omission.
+    if(student.status==='corrected'||student.confidence>=.86||sameAnswerReading(before,student.student)){
+      q.student=student.student
+      if(!sameAnswerReading(before,q.student)){
+        q._initialCorrect=null
+        q._recheckedCorrect=answersEquivalent(q.student,q.answer)
+        // Never carry over a stale wrong reason computed from old crossed-out ink.
+        q.reason=''
+        q._inkChanged=true
+      }
+    }
+    if(teacher?.correction && student.confidence>=.88 && /未填/.test(q.student)){
+      q._inkIncomplete=true
+    }
+  }else if(student?.status==='unclear'){
+    q.inkEvidence={...q.inkEvidence,studentStatus:'unclear',discarded:student.discarded,evidence:student.evidence}
+  }
+  return q
+}
+export function shouldKeepInitialStudent(q, audit) {
+  return Boolean(q.student && !audit.student)
+}
 async function recheckQuestion(config, prepared, q, mode = 'graded') {
   const [l, t, r, b] = q._levelBox || q.box
   const W = prepared.width,
@@ -392,7 +468,10 @@ async function recheckQuestion(config, prepared, q, mode = 'graded') {
   const narrow = r - l < 460
   const padL = narrow ? 12 : 24
   const padR = narrow ? 16 : 42
-  const left = Math.max(0, Math.floor(((l - padL) * W) / 1000))
+  // For full-width questions near the left margin, include page-margin space (down to x≈25)
+  // so student cross-out corrections written in the left margin are never clipped.
+  const leftBound = l < 220 && (!narrow || q.diagram) ? Math.min(l - padL, 28) : l - padL
+  const left = Math.max(0, Math.floor((leftBound * W) / 1000))
   const top = Math.max(0, Math.floor(((t - 8) * H) / 1000))
   const right = Math.min(W, Math.ceil(((r + padR) * W) / 1000))
   const bottom = Math.min(H, Math.ceil(((b + 12) * H) / 1000))
@@ -417,7 +496,7 @@ async function recheckQuestion(config, prepared, q, mode = 'graded') {
   const cropBuf = q.material
     ? (
         await compositeCrop(
-          [q.material.box, q._levelBox].map((box) => ({
+          [q.material.box, [left/W*1000,top/H*1000,right/W*1000,bottom/H*1000]].map((box) => ({
             image: prepared.levelSharp,
             rect: toRect(box),
           })),
@@ -428,7 +507,8 @@ async function recheckQuestion(config, prepared, q, mode = 'graded') {
   // Intentionally do NOT pass red-ink hints or initial mark guesses so the VLM inspects pixels without bias.
   return structured(
     config,
-    mode === 'homework' ? homeworkRecheckInstructions : recheckInstructions,
+    (mode === 'homework' ? homeworkRecheckInstructions : recheckInstructions) +
+      (q.diagram ? '\n题干参考文字中的图形数量、货币面额、数据可能是第一次误识别，必须以本图原始印刷内容为准，独立逐个数清读清。不允许从学生作答倒推参考答案。若图或答案不完整请返回 studentCorrect:null，而不是猜测未答。另返回 prompt：重新抄录本小题及准确的必要图示条件（不得包含手写答案）；只有看清全部必要条件才填写。' : ''),
     {
       prompt: q.prompt,
       ...(q.material && { 说明: '上方是共用材料，下方才是本小题。结合材料，只核对下方小题。' }),
@@ -449,21 +529,150 @@ async function runPool(list, concurrency, fn) {
   await Promise.all(workers)
 }
 
-export async function grade(config, image, { mode = 'graded' } = {}) {
+function expandBundledGridItems(page, spans) {
+  if (!page.items?.length) return
+  const expanded = []
+  for (const q of page.items) {
+    if (q.diagram || q.flow || q.material) {
+      expanded.push(q)
+      continue
+    }
+    // Extract individual arithmetic expressions when VLM bundled a multi-problem grid (e.g. 9 oral calcs or 4 vertical calcs)
+    const rawTokens = q.prompt
+      .split(/(?:\r?\n|[；;　]|\s{2,})+/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+    const exprs = []
+    for (const tok of rawTokens) {
+      const cleaned = tok.replace(/^\d{1,2}[.．、)\s]+(?=\d+\s*[+＋−\-－×*÷/])/, '').trim()
+      if (arithmetic(cleaned) !== undefined || evaluateExpression(cleaned)) {
+        exprs.push(cleaned.endsWith('=') ? cleaned : cleaned.replace(/[=＝]\s*$/, '') + '=')
+      }
+    }
+    if (exprs.length < 2) {
+      expanded.push(q)
+      continue
+    }
+    const studentParts = (q.student || '')
+      .split(/[；;\n]+/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+    const answerParts = (q.answer || '')
+      .split(/[；;\n]+/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+    const [ql, qt, qr, qb] = q.box
+    const localSpans = (spans || []).filter(
+      (s) => s.r > ql - 35 && s.l < qr + 35 && s.b > qt - 25 && s.t < qb + 35,
+    )
+    const isVertical = /竖式/.test(q.prompt) || qb - qt > 220
+    const usedSpans = new Set()
+    const matchedBoxes = exprs.map((expr) => {
+      const lhs = cleanCompare(expr.replace(/[=＝].*$/, ''))
+      let best = null,
+        bestScore = 0
+      for (const s of localSpans) {
+        if (usedSpans.has(s) || /^[1-9][.．、]/.test(s.text.trim())) continue
+        const sc = cleanCompare(s.text)
+        let hits = 0
+        for (const ch of lhs) if (sc.includes(ch)) hits++
+        const score = lhs.length ? hits / lhs.length : 0
+        if (score > bestScore && score >= 0.6) {
+          bestScore = score
+          best = s
+        }
+      }
+      if (best) usedSpans.add(best)
+      return best
+    })
+
+    // Only split if we can give valid non-overlapping boxes (either via OCR spans or clean grid subdivision)
+    const cellItems = exprs.map((expr, idx) => {
+      const sp = matchedBoxes[idx]
+      let box
+      if (sp) {
+        let bottom = sp.b + 4
+        if (isVertical) {
+          // Extend downward through vertical calculation work until the next expression row in the same column
+          let limit = qb
+          for (const other of matchedBoxes) {
+            if (!other || other === sp) continue
+            const ovX = Math.min(sp.r + 40, other.r + 40) - Math.max(sp.l - 30, other.l - 30)
+            if (ovX > 20 && other.t > sp.b + 10) limit = Math.min(limit, other.t - 6)
+          }
+          for (const ws of localSpans) {
+            if (ws.t >= sp.t && ws.b <= limit + 12 && ws.r > sp.l - 35 && ws.l < sp.r + 45) {
+              bottom = Math.max(bottom, ws.b + 4)
+            }
+          }
+          bottom = Math.max(bottom, Math.min(limit, sp.b + 95))
+        }
+        box = [
+          Math.max(0, Math.round(sp.l - 8)),
+          Math.max(0, Math.round(sp.t - 3)),
+          Math.min(1000, Math.round(sp.r + 16)),
+          Math.min(1000, Math.round(bottom)),
+        ]
+      } else {
+        const cols = exprs.length % 3 === 0 ? 3 : exprs.length % 2 === 0 ? 2 : 1
+        const rowsCount = Math.ceil(exprs.length / cols)
+        const c = idx % cols,
+          r = Math.floor(idx / cols)
+        const cw = (qr - ql) / cols,
+          rh = (qb - qt) / rowsCount
+        box = [
+          Math.round(ql + c * cw),
+          Math.round(qt + r * rh),
+          Math.round(ql + (c + 1) * cw - 4),
+          Math.round(qt + (r + 1) * rh - 4),
+        ]
+      }
+      const ev = evaluateExpression(expr)
+      let st = studentParts.length === exprs.length ? studentParts[idx] : ''
+      if (st.includes('=')) st = st.split('=').at(-1).trim()
+      const ans = ev ? ev.display : answerParts.length === exprs.length ? answerParts[idx] : ''
+      return {
+        ...q,
+        box,
+        sourceNumber: q.sourceNumber ? `${q.sourceNumber}-${idx + 1}` : String(idx + 1),
+        prompt: expr,
+        student: st,
+        answer: ans,
+        explanation: ev ? `${expr.replace(/=$/, '')} = ${ev.display}` : q.explanation,
+        reason: st && ev && extractStudentNumber(st)?.num !== Number(ev.value) ? `计算错误，应为 ${ev.display}` : '',
+        _initialCorrect:
+          st && ev && extractStudentNumber(st)
+            ? extractStudentNumber(st).num === Number(ev.value)
+            : q._initialCorrect,
+      }
+    })
+    expanded.push(...cellItems)
+  }
+  page.items = expanded
+}
+
+export async function grade(config, image, { mode = 'graded', pageBudgetMs } = {}) {
   const homework = mode === 'homework'
-  const prepared = await preparePageForScan(image)
+  const bounded=Number.isFinite(pageBudgetMs)
+  const deadlineAt=bounded?Date.now()+pageBudgetMs:Infinity
+  const prepared = await preparePageForScan(image,bounded?Math.min(deadlineAt,Date.now()+7000):undefined)
+  const initialConfig=bounded?{...config,deadlineAt:Math.min(deadlineAt,Date.now()+35000),timeoutMs:Math.min(config.timeoutMs,35000)}:config
   const [page, spans] = await Promise.all([
     structured(
-      config,
+      initialConfig,
       homework ? homeworkInstructions : instructions,
       homework ? '逐题识别并批改整页作业。' : '逐题识别整页。',
       readPage,
       prepared?.rulerUrl || image,
     ),
-    recognizePageSpans(prepared),
+    recognizePageSpans(prepared,bounded?Math.min(deadlineAt,Date.now()+9000):undefined),
   ])
+  // Optional specialist audits share a single wall-clock budget; a timed-out
+  // specialist leaves its question unconfirmed, not the entire page spinning.
+  if(bounded) config={...config,deadlineAt:Math.min(deadlineAt,Date.now()+22000),timeoutMs:Math.min(config.timeoutMs,10000),maxStructuredAttempts:1}
 
   locatePageEdges(page, spans)
+  expandBundledGridItems(page, spans)
   for (const q of page.items)
     q.originalReading = {
       student: q.student,
@@ -477,6 +686,16 @@ export async function grade(config, image, { mode = 'graded' } = {}) {
   const originalBox = (box) =>
     prepared ? unrotateBox(box, prepared.width, prepared.height, prepared.angleDeg) : box
   for (const m of page.materials) m.rect = toRect(originalBox(m.box))
+  // One independent count of each printed material is shared by every child.
+  // Start it early; it must use the picture, never a pupil's completed table.
+  const quantityMaterials = new Map()
+  if (prepared) for (const m of page.materials) {
+    const child = page.items.find(q => q.material === m && supportsCountAnswer(q.prompt))
+    if (child && wantsGroupCount(m,child)) quantityMaterials.set(m,child)
+  }
+  const quantityJobs = Promise.all([...quantityMaterials].map(async ([m,child]) => ({
+    m, facts: await readGroupCounts(config,prepared,m,child,spans).catch(() => null),
+  })))
   for (const q of page.items) {
     if (q.answerBox) q.answerRect = toRect(originalBox(q.answerBox))
     if (q.material) q.diagram = true
@@ -542,7 +761,7 @@ export async function grade(config, image, { mode = 'graded' } = {}) {
             Math.max(r, z),
             Math.min(b + 16, Math.max(b, w)),
           ]
-        : aligned[i].levelBox
+        : q.diagram ? preserveDiagramBox(q.box, aligned[i].levelBox) : aligned[i].levelBox
       if (q.answerBox) {
         const [u, v, s, d] = q.answerBox
         // A separately detected answer area may extend below the printed line.
@@ -564,12 +783,43 @@ export async function grade(config, image, { mode = 'graded' } = {}) {
           q._levelBox = [Math.min(u, x1), Math.min(v, y1), Math.max(s, x2), Math.max(d, y2)]
         }
       }
+      // Nearby side-by-side picture subtasks must retain their own visual
+      // panel and the entire shared answer band. OCR frequently detects only
+      // a single coin or a fragment of the handwritten decimal.
+      if (q.diagram && !q.material) {
+        const [ql,qt,qr,qb]=q._levelBox
+        const near=page.items.filter(other=>other!==q&&other.diagram&&!other.material&&other.sourceNumber===q.sourceNumber&&
+          Math.min(b,other.box[3])-Math.max(t,other.box[1])>15&&
+          Math.min(r,other.box[2])-Math.max(l,other.box[0])<.15*Math.min(r-l,other.box[2]-other.box[0]))
+        if (near.length) {
+          const tops=near.map(other=>other.box[1]), bottoms=near.map(other=>other.box[3])
+          const leftmost=near.every(other=>other.box[0]>=l)
+          const rightmost=near.every(other=>other.box[2]<=r)
+          q._levelBox=[leftmost?Math.min(ql,35):ql,Math.min(qt,...tops),
+            rightmost?Math.max(qr, Math.min(970,qr+35)):qr,Math.min(1000,Math.max(qb,...bottoms)+16)]
+        }
+      }
       q.box = originalBox(q._levelBox)
       q.grounded = aligned[i].grounded
       q._redInfo = inspectBoxRedInk(q._levelBox, prepared.redComps)
       withMaterial(q, q.material)
     })
 
+    // The currency specialty reads only segmented printed coins/notes. Do not
+    // send the child's answer or the whole-page model's guessed denomination
+    // to the currency recognizer.
+    const currencyCandidates=page.items.filter(q=>!q.flow&&wantsCurrencyFacts(q))
+    const currencyJobs=Promise.all(currencyCandidates.map(async q=>({q,panels:await readCurrencyPanels(config,prepared,q).catch(()=>[])})))
+    // Start correction-ink transcription alongside printed currency recognition;
+    // ordinary crop reviews must not consume its whole time budget.
+    const currencyInkJobs=currencyCandidates.length?Promise.all(currencyCandidates.filter(needsIndependentInkReading).map(async q=>{
+      const layers=separateInk(prepared.levelRgb,prepared.width,prepared.height)
+      const [student,teacher]=await Promise.all([
+        readStudentInk(config,prepared,layers,q,spans).catch(()=>null),
+        readTeacherInk(config,prepared,layers,q).catch(()=>null)
+      ])
+      applyIndependentInk(q,student,teacher)
+    })):Promise.resolve([])
     const initialHasMarks = page.items.some((q) => ['cross', 'tick'].includes(q.mark))
     const recheckMode = homework || !initialHasMarks ? 'homework' : mode
 
@@ -578,7 +828,13 @@ export async function grade(config, image, { mode = 'graded' } = {}) {
     // just like homework mode so diagram/table/wrong questions are properly verified!
     const candidates = []
     for (const q of page.items) {
-      if (q.flow) continue
+      if (q.flow || currencyCandidates.includes(q)) continue
+      // A single shared illustration audit replaces repeated reads of the
+      // same picture. Preserve the crop check for unclear or corrected ink.
+      if (quantityMaterials.has(q.material) && supportsCountAnswer(q.prompt) &&
+          q.student && q.confidence >= .85 && !q._redInfo?.hasLocalRedMark &&
+          !needsIndependentInkReading(q)) continue
+      if (!q.diagram && isBooleanItem(q) && normBool(q.student) && exactBooleanAnswer(q.prompt) && q.confidence>=.90 && !q._redInfo?.hasLocalRedMark) continue
       const eq = answersEquivalent(q.student, q.answer)
       const answersDiffer =
         eq === false ||
@@ -603,7 +859,7 @@ export async function grade(config, image, { mode = 'graded' } = {}) {
       if (priority > 0) candidates.push({ q, priority })
     }
     candidates.sort((a, b) => b.priority - a.priority)
-    await runPool(candidates.slice(0, homework || !initialHasMarks ? 12 : 8), 4, async ({ q }) => {
+    await runPool(candidates.slice(0, bounded?6:homework || !initialHasMarks ? 12 : 8), 4, async ({ q }) => {
       try {
         const audit = await recheckQuestion(config, prepared, q, recheckMode)
         if (!audit) return
@@ -623,8 +879,33 @@ export async function grade(config, image, { mode = 'graded' } = {}) {
         ) {
           mark = 'tick'
         }
+        // A partial crop is not evidence that an initially visible answer
+        // disappeared. Do not replace a nonempty full-page reading with blank.
+        if (shouldKeepInitialStudent(q,audit) ||
+          (q.diagram && q.student && !sameAnswerReading(q.student,audit.student) && ocrConfirmsInitialNumber(q,spans))) {
+
+          q._recheckedCorrect = null
+          q._cropDisputed = true
+          return
+        }
+        if (q.diagram && q.student && audit.student && audit.confidence < .82 &&
+          q.confidence >= .90 && !sameAnswerReading(q.student,audit.student)) {
+          q._cropDisputed = true
+          q._recheckedCorrect = null
+          return
+        }
         q.mark = mark
+        if (strictBoolMark(q.student) && !strictBoolMark(audit.student)) {
+          // Keep the actual check/cross sign rather than a re-transcribed
+          // printed equation misreported as the student's answer.
+          q._cropDisputed = true
+          return
+        }
         if (audit.student || q.mark !== 'cross') q.student = audit.student
+        if (q.diagram && !q.material && audit.prompt && audit.confidence >= .86 && audit.studentCorrect !== null) {
+          q.originalReading.prompt = q.prompt
+          q.prompt = audit.prompt
+        }
         if (audit.answer) q.answer = audit.answer
         if (audit.explanation) q.explanation = audit.explanation
         q.reason =
@@ -638,8 +919,77 @@ export async function grade(config, image, { mode = 'graded' } = {}) {
         /* Keep initial page reading if single-crop recheck fails. */
       }
     })
+    const inkCandidates=page.items.filter(q=>!currencyCandidates.includes(q)&&needsIndependentInkReading(q))
+    // A dark crossed-out student answer can never itself constitute a red
+    // teacher mark. Real red marks are retained for the independent audit.
+    for(const q of page.items){
+      if(!q._redInfo?.hasLocalRedMark&&!q._redInfo?.coveredBySectionStroke&&
+        ['cross','tick'].includes(q.mark)&&needsIndependentInkReading(q))q.mark='none'
+    }
+    if(inkCandidates.length){
+      const layers=separateInk(prepared.levelRgb,prepared.width,prepared.height)
+      await runPool(inkCandidates.slice(0,bounded?5:10),3,async q=>{
+        const [student,teacher]=await Promise.all([
+          readStudentInk(config,prepared,layers,q,spans).catch(()=>null),
+          readTeacherInk(config,prepared,layers,q).catch(()=>null)
+        ])
+        applyIndependentInk(q,student,teacher)
+      })
+    }
+    await currencyInkJobs
+    for(const {q,panels:found} of await currencyJobs) {
+      let panels=found
+      const original=q.prompt,needReading=/读作|读一读.{0,6}写一写/.test(original)
+      const both=/左图.*右图|右图.*左图/s.test(original)
+      if(!both&&panels.length>1&&/左图|右图/.test(original))panels=/左图/.test(original)?[panels[0]]:[panels.at(-1)]
+      const multi=both||(panels.length>1)
+      // Keep the actual text and picture but remove guessed denomination
+      // descriptions from the first model's prompt.
+      if(needReading){
+        const side=multi?'左图、右图':/左图/.test(original)?'左图':/右图/.test(original)?'右图':'图中'
+        q.prompt='读一读，写一写。'+side+'人民币：'+(multi?'分别填写':'填写')+'（　　）元，读作：（　　）元。'
+      }
+      q.currencyEvidence=panels.map(p=>({certain:p.certain,amount:p.amount,reason:p.reason||'',denominations:(p.pieces||[]).map(v=>!Number.isInteger(v.cents)?'面额未确认':String(v.value)+v.unit)}))
+      const expectedCount=multi?2:1
+      const decision=panels.length===expectedCount?gradeCurrencyPanels(panels,q.student,needReading):null
+      if(decision){
+        if(!['written','corrected'].includes(q.inkEvidence?.studentStatus))decision.match=null
+        q.answer=decision.answer;q.explanation=decision.explanation;q._currencyDecision=decision
+      }else{
+        q._currencyUnverified=true
+        q.answer='';q.explanation=''
+      }
+    }
   }
 
+  for (const {m,facts} of await quantityJobs) {
+    const children = page.items.filter(q => q.material === m)
+    if (facts?.length) m.quantityFacts = facts
+    for (const q of children) {
+      if (facts?.length) q.quantityEvidence = facts
+      const table = facts?.length
+        ? await readTallyTable(prepared,q,spans,facts.map(f => f.name)).catch(() => []) : []
+      const result = countAnswer(facts,q.prompt,q.student,table)
+      if (result) {
+        if (result.transcription) q.student = result.transcription
+        q.answer = result.answer
+        q.explanation = result.explanation
+        if (result.partial) q._quantityPartial = result
+        else if (typeof result.match === 'boolean') q._quantityDecision = result
+        else if (result.numericMatch === true) {
+          q._quantityTallyPending = true
+          q.verified = true
+          q.solution = result.answer
+          q.detail = result.explanation
+        }
+      } else if (!facts?.length || facts.some(f => !Number.isInteger(f.count))) {
+        // Preserve the ordinary question-level assessment if a specialist
+        // timed out. A missing group is never treated as a count of zero.
+        const partial = corroboratedSubsetError(q,children,facts || [])
+        if (partial) q._quantityPartial = partial
+      }
+    }
+  }
   for (const q of page.items) {
     if (!prepared) withMaterial(q, q.material)
     delete q.material
@@ -648,26 +998,139 @@ export async function grade(config, image, { mode = 'graded' } = {}) {
   return decidePage(config, page, mode)
 }
 
-async function decidePage(config, page, mode) {
+export function sameAnswerReading(a,b) {
+  if(answersEquivalent(a,b)===true)return true
+  const nums=v=>String(v||'').normalize('NFKC').match(/-?\d+(?:\.\d+)?/g)||[]
+  const x=nums(a),y=nums(b)
+  if(x.length<2||x.length!==y.length||!x.every((n,i)=>Number(n)===Number(y[i]))) return false
+  const letters=v=>String(v||'').match(/[\p{L}]+/gu)||[]
+  const shorter=letters(a).join('').length<=letters(b).join('').length?letters(a):letters(b)
+  const longer=letters(a).join('').length<=letters(b).join('').length?b:a
+  return shorter.filter(w=>w.length>1).every(w=>String(longer).includes(w))
+}
+export function ocrConfirmsInitialNumber(q, spans) {
+  const initial=String(q.student||'').trim()
+  if(!/^-?\d+(?:\.\d+)?$/.test(initial)||!Array.isArray(spans))return false
+  const [l,t,r,b]=q._levelBox||q.box
+  return spans.some(s=>s.r>l&&s.l<r&&s.b>=t-28&&s.t<=b&&
+    String(s.text||'').normalize('NFKC').match(/\(\s*(-?\d+(?:\.\d+)?)\s*\)/g)?.some(v=>v.replace(/[()\s]/g,'')===initial))
+}
+function priorWrongAndSameStudent(q) {
+  return q._initialCorrect === false && Boolean(q.originalReading?.reason) &&
+    sameAnswerReading(q.student,q.originalReading.student)
+}
+// A failed count audit cannot erase an independently demonstrable addition
+// error. Cross-check the read student table AND its first-pass reference AND
+// the child's answer in both readings; don't fabricate a complete figure key.
+export function corroboratedSubsetError(q,children,facts=[]) {
+  const question=String(q.prompt||'').split('\n').at(-1)
+  const match=question.match(/喜欢([^；。？?，,]+?)的共有/)
+  if(!match||q.confidence<.90||q.originalReading?.confidence<.90)return null
+  const names=match[1].split(/和|与|、/).map(x=>x.trim()).filter(Boolean)
+  if(names.length!==2||names.some(n=>n.length<2))return null
+  const numbers=x=>String(x||'').normalize('NFKC').match(/\d+(?:\.\d+)?/g)?.map(Number)||[]
+  const first=numbers(q.originalReading?.student),now=numbers(q.student),key=numbers(q.originalReading?.answer)
+  if(!first.length||!now.length||!key.length||first.at(-1)!==now.at(-1))return null
+  const tables=children.filter(x=>x!==q&&/正.*字.*(?:整理|记录)|(?:整理|记录).*正.*字/.test(String(x.prompt||'').split('\n').at(-1))&&x.confidence>=.85&&x.originalReading?.confidence>=.85)
+  for(const table of tables){
+    const value=(s,name)=>{
+      // Reference prose uses name followed directly by an integer; table
+      // transcriptions may place tally marks and a comma before the number.
+      const escaped=name.replace(/[.*+?^$${}()|[\]\\]/g,'\\$&')
+      const found=String(s||'').normalize('NFKC').match(new RegExp(escaped+'(?:[：: ]*)(?:[正下止丁一丨＋+0-9画 ]*[，,：: ]+)?(\\d+)\\s*(?:人)?(?=[；;，,、。\\n]|$)'))
+      return found?Number(found[1]):null
+    }
+    const read=names.map(n=>[value(table.student,n),value(table.originalReading.student,n),value(table.originalReading.answer,n)])
+    if(read.some(a=>a.some(v=>!Number.isInteger(v))||!a.every(v=>v===a[0])))continue
+    if(names.some((n,i)=>facts.some(f=>f.name===n&&Number.isInteger(f.count)&&f.count!==read[i][0])))continue
+    const sum=read.reduce((a,x)=>a+x[0],0)
+    if(sum!==key.at(-1)||sum===now.at(-1))continue
+    return {answer:names.join('和')+'共有'+sum+'人；其他空待核验',match:false,partial:true,explanation:'按已识别的统计表及题目参考值，'+read.map(x=>x[0]).join('+')+'='+sum+'，学生写成'+now.at(-1)+'。'}
+  }
+  return null
+}
+export async function decidePage(config, page, mode) {
   const homework = mode === 'homework'
   const pending = []
+  const contradictory = []
   for (const q of page.items) {
     if (q.flow) continue
-    const split = !q.diagram && !/判断|对错/.test(q.topic) && (!/[=＝]/.test(q.student)||['tick','cross'].includes(q.mark)) && splitResponse(q.prompt,q.student)
-    if(split){
-      q.originalReading.prompt=q.prompt
-      q.prompt=split.prompt
-      q.student=split.student
+    if(q._currencyDecision){
+      const result=q._currencyDecision
+      q.verified=true;q.solution=result.answer;q.answer=result.answer;q.detail=result.explanation
+      if(typeof result.match==='boolean')q.matches=result.match
+      q.reason=result.match===false?'独立核对印刷币面并合计，正确结果：'+result.answer:''
+      continue
     }
-    const formattedPrompt = !q.diagram && !/判断|对错/.test(q.topic) ? normalizePromptSlot(q.prompt) : q.prompt
+    if(q._currencyUnverified){q.verified=false;q.solution='';q.reason='印刷币面未能可靠辨认，不能使用猜测的总额。';continue}
+    if(q._quantityPartial){
+      q.answer=q._quantityPartial.answer;q.solution=q.answer;q.detail=q._quantityPartial.explanation
+      q.verified=false
+      continue
+    }
+    if(q._quantityDecision){
+      const result=q._quantityDecision
+      q.verified=true
+      q.solution=result.answer
+      q.answer=result.answer
+      q.detail=result.explanation
+      q.matches=result.match
+      q._recheckedCorrect=result.match
+      q.reason=result.match?'':'按原图逐组核验，正确结果：'+result.answer
+      continue
+    }
+    const boolItem = isBooleanItem(q)
+    const exactBool=boolItem&&!q.diagram?exactBooleanAnswer(q.prompt):null
+    const sign=normBool(q.student),initialSign=normBool(q.originalReading?.student)
+    if(exactBool&&sign&&q.confidence>=.88&&(!initialSign||initialSign===sign)){
+      q._exactBoolean={...exactBool,match:sign===exactBool.answer}
+      q.answer=exactBool.answer;q.solution=q.answer;q.detail=exactBool.explanation
+      q.verified=true;q.matches=q._exactBoolean.match
+      continue
+    }
+    const split =
+      !q.diagram &&
+      !boolItem &&
+      (!/[=＝]/.test(q.student) || ['tick', 'cross'].includes(q.mark)) &&
+      splitResponse(q.prompt, q.student)
+    if (split) {
+      q.originalReading.prompt = q.prompt
+      q.prompt = split.prompt
+      q.student = split.student
+    }
+    const formattedPrompt = !q.diagram && !boolItem ? normalizePromptSlot(q.prompt) : q.prompt
     if (formattedPrompt !== q.prompt) {
       if (!q.originalReading.prompt) q.originalReading.prompt = q.prompt
       q.prompt = formattedPrompt
     }
-    const intAnswer = arithmetic(q.prompt)
-    const exprAnswer = intAnswer === undefined ? (moneyConversion(q.prompt)||evaluateExpression(q.prompt)) : null
+    // Guard against VLM echoing the student's wrong multi-blank answer verbatim into q.answer
+    // while simultaneously reporting studentCorrect=false or an explicit error reason!
+    const priorWrongEcho=q._initialCorrect===false && q.originalReading?.reason &&
+      /错|应为|应该|误|写成/.test(q.originalReading.reason) &&
+      sameAnswerReading(q.student,q.answer) &&
+      sameAnswerReading(q.originalReading.student,q.student)
+    if(priorWrongEcho && !q.reason) q.reason=q.originalReading.reason
+    const explicitlyFlaggedWrong =
+      priorWrongEcho || q._recheckedCorrect === false ||
+      (q._recheckedCorrect === undefined && q._initialCorrect === false) ||
+      (q.mark === 'none' && Boolean(q.reason) && /错|应为|应该是|误/.test(q.reason))
+    if (
+      explicitlyFlaggedWrong &&
+      q.student &&
+      q.answer &&
+      sameAnswerReading(q.student, q.answer)
+    ) {
+      q._contradictoryEcho = true
+      contradictory.push(q)
+    }
+
+    const intAnswer = !boolItem ? arithmetic(q.prompt) : undefined
+    const exprAnswer =
+      !boolItem && intAnswer === undefined
+        ? moneyConversion(q.prompt) || evaluateExpression(q.prompt)
+        : null
     q.verified = false
-    q._arithmetic = !q.diagram && (intAnswer!==undefined || !!exprAnswer)
+    q._arithmetic = !q.diagram && !boolItem && (intAnswer !== undefined || !!exprAnswer)
     if (intAnswer !== undefined && !q.diagram) {
       q.verified = true
       q.solution = String(intAnswer)
@@ -692,7 +1155,38 @@ async function decidePage(config, page, mode) {
           q.matches = parsedStudent.num === Number(exprAnswer.value)
         }
       }
-    } else if (q.answer && q.explanation && !q.diagram) pending.push(q)
+    } else if (q.answer && q.explanation && !q.diagram && !q._contradictoryEcho) pending.push(q)
+  }
+  if (contradictory.length) {
+    await Promise.all(
+      contradictory.map(async (q) => {
+        try {
+          const fixed = await structured(
+            config,
+            '本题学生作答有误，但之前生成的参考答案误抄了学生的错误填写。请结合题干、学生作答和错因说明，给出订正后的标准正确答案 answer（只写正确结果，绝不可保留学生的错数）和简明解法 explanation。只返回 JSON {"answer":"标准正确答案","explanation":"简短解法"}。',
+            { 题干: q.prompt, 学生错答: q.student, 错因说明: q.reason },
+            (r) => ({
+              answer: field(r?.answer ?? '', 360, true),
+              explanation: field(r?.explanation ?? '', 500),
+            }),
+          )
+          if (fixed.answer && !sameAnswerReading(q.student, fixed.answer)) {
+            q.answer = fixed.answer
+            if (fixed.explanation) q.explanation = fixed.explanation
+            q.verified = true
+            q.solution = fixed.answer
+            q.detail = q.explanation
+            q._contradictoryEcho = false
+            q._verifyMatch = false
+            // Only use a corrected visual reference when the two readings
+            // actually identify the same wrong student response.
+            if (priorWrongAndSameStudent(q)) q._recheckedCorrect = false
+          }
+        } catch {
+          q.answer = ''
+        }
+      }),
+    )
   }
   if (pending.length) {
     try {
@@ -890,7 +1384,80 @@ async function decidePage(config, page, mode) {
       q.basis='批改与复核不一致，待核对'
       q.reason='请核对原卷的作答和批改标记。'
     }
+    if(q._currencyDecision&&!['tick','cross'].includes(q.mark)){
+      const result=q._currencyDecision
+      q.verdict=result.match===null?'review':result.match?'right':'wrong'
+      q.basis=result.match===null?'币面已核验，作答未完整读清':'逐件面额核验 · 程序合计'+(result.match?'正确':'判错')
+      q.verified=true
+      q.reason=result.match===false?'独立核对印刷币面并合计，正确结果：'+result.answer:''
+      delete q._inkChanged
+    }
+    if(q._currencyUnverified){
+      if(!['tick','cross'].includes(q.mark)){q.verdict='review';q.basis='人民币面额未可靠核验'}
+      q.reason='印刷币面未能可靠辨认，不使用猜测的参考总额。'
+      q.verified=false;q.answer='';q.solution='';q.detail=''
+    }
+    delete q._currencyDecision
+    delete q._currencyUnverified
+    const provenPartial=q._quantityPartial
+    if(q._quantityPartial&&!['tick','cross'].includes(q.mark)){
+      const result=q._quantityPartial
+      q.verdict=result.match===false?'wrong':'review'
+      q.basis=result.match===false?'图中已核验的小问判错':'部分数量已核验'
+      q.answer=result.answer;q.solution=result.answer;q.detail=result.explanation;q.verified=false
+      q.reason=result.match===false?'已单独验证其中一空有误，其余数量仍需核对。':'部分数量尚未确认。'
+    }
+    delete q._quantityPartial
+    if(q._quantityDecision&&!['tick','cross'].includes(q.mark)){
+      q.verdict=q._quantityDecision.match?'right':'wrong'
+      q.basis='图形逐组计数 · 程序核算'+(q._quantityDecision.match?'正确':'判错')
+      q.verified=true
+    }
+    delete q._quantityDecision
+    if(q._quantityTallyPending){
+      q.verified=true;q.solution=q.answer;q.detail=q.explanation
+      if(q.verdict!=='right'&&!['tick','cross'].includes(q.mark)){
+        q.verdict='review';q.basis='原图人数已核验，正字记录待核对';q.reason='人数与图示相符，正字笔画尚未可靠辨认。'
+      }
+    }
+    delete q._quantityTallyPending
+    if (q._inkIncomplete && !['tick','cross'].includes(q.mark)) {
+      q.verdict='wrong'
+      q.basis='学生有空未填 · 红笔补写已分离'
+      q.reason='孩子的黑色作答存在未填空格，红笔补写不计为学生作答。'
+    } else if(q._inkChanged && q.diagram && !['tick','cross'].includes(q.mark) && q.matches===undefined &&
+      answersEquivalent(q.student,q.answer)!==true && q.verdict==='wrong'){
+      q.verdict='review'
+      q.basis='已识别学生订正，图示参考答案需核对'
+    }
+    delete q._inkIncomplete
+    delete q._inkChanged
+    if (q._cropDisputed && q.verdict === 'wrong' && !['tick','cross'].includes(q.mark) && q.matches===undefined) {
+      q.verdict='review'
+      q.basis='整页与局部作答识别不一致，请核对'
+    }
+    delete q._cropDisputed
+    if (q._contradictoryEcho) {
+      q.solution = ''
+      q.answer = ''
+      q.verified = false
+      q.verdict = 'review'
+      q.basis = '参考答案与错因冲突，待核对'
+    }
+    // Never let a failed optional audit override objective proof.
+    if(provenPartial?.match===false&&!['tick','cross'].includes(q.mark)){
+      q.verdict='wrong';q.basis='已核验的小问判错';q.reason=provenPartial.explanation
+      q.answer=provenPartial.answer;q.solution=q.answer;q.detail=provenPartial.explanation;q.verified=false
+    }
+    if(q._exactBoolean){
+      const r=q._exactBoolean
+      q.verdict=r.match?'right':'wrong';q.basis='数学关系精确核验'+(r.match?'正确':'判错')
+      q.answer=r.answer;q.solution=r.answer;q.detail=r.explanation;q.verified=true
+      q.reason=r.match?'':'该判断应为 '+r.answer+'。'+r.explanation
+    }
+    delete q._exactBoolean
     if (q.verdict === 'wrong' && !q.reason) q.reason = '需结合解题步骤核对'
+    delete q._contradictoryEcho
     delete q._arithmetic
     delete q._levelBox
     delete q._redInfo

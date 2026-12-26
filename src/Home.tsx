@@ -1,5 +1,5 @@
 import { useAccount } from './Account'
-import {typesetPage} from './paperLayout'
+import { preloadPaperImages, typesetPage } from './paperLayout'
 import {pageAspect} from './blankImage'
 import { useState, useEffect, type DragEvent } from 'react'
 import {
@@ -702,7 +702,7 @@ export function Home({
               >
                 <div className={'cover c-' + c.subject}>
                   <div className="page-picture">
-                    {c.category==='blank'&&c.doc?.pages[0]?.reprint?.blocks.length ? <canvas className="paper-thumb" aria-label="空白卷预览" ref={canvas=>{const page=c.doc?.pages[0];if(canvas && page?.reprint)typesetPage(canvas,page.reprint,pageAspect(page),480)}}/> : <img
+                    {c.category==='blank'&&c.doc?.pages[0]?.reprint?.blocks.length ? <canvas className="paper-thumb" aria-label="空白卷预览" ref={canvas=>{const page=c.doc?.pages[0];if(canvas && page?.reprint){preloadPaperImages(page.reprint).then(()=>typesetPage(canvas,page.reprint!,pageAspect(page),480))}}}/> : <img
                       src={c.doc?.pages[0]?.url ?? '/samples/' + c.id + '.jpg'}
                       className={c.sample ? 'sample-img' : ''}
                       alt=""

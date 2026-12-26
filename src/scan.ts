@@ -164,7 +164,7 @@ export async function scanPages(
       mode: scanMode,
       keepRight: keepRight(page),
       ...(force ? { refresh: true } : {}),
-    })
+    }, AbortSignal.timeout(80000))
     if (!Array.isArray(result.items) || (!result.items.length && !result.materials?.length))
       throw Error('本页没有可用的批改结果。')
     results.set(page, result)
@@ -205,7 +205,9 @@ export async function scanPages(
           ),
         }
         scan.failures[page] =
-          e instanceof TypeError
+          e instanceof DOMException && (e.name === 'TimeoutError' || e.name === 'AbortError')
+            ? '本页识别等待超时，请单页重试。'
+            : e instanceof TypeError
             ? '连接中断，请检查本地服务。'
             : e instanceof Error
               ? e.message
@@ -268,7 +270,7 @@ export async function scanPages(
           first: next.pages[i].scanDigest,
           second: next.pages[i + 1].scanDigest,
           keepRight: [keepRight(i), keepRight(i + 1)],
-        })
+        }, AbortSignal.timeout(24000))
         for (const ai of pair.items) {
           for (const key of ai.replaces || []) replaced.add(key)
           rows.push({ page: i + (ai.side || 0), ai })

@@ -1,7 +1,7 @@
 import { pageZip } from './pageZip'
 import { type Page, type Rect } from './model'
 import { mathSteps } from './mathSteps'
-import { typesetPage, type TaskBox } from './paperLayout'
+import { preloadPaperImages, typesetPage, type TaskBox } from './paperLayout'
 
 // Pre-reconstruction records are kept intact with their source pages. They
 // must never be used as printable content, even after restoring an old backup.
@@ -102,6 +102,7 @@ export async function wholeBook(
   for (const [i, p] of pages.entries()) {
     report('正在导出 ' + (i + 1) + ' / ' + pages.length)
     if (!p.reprint?.blocks.length) throw Error('尚未完成排版')
+    await preloadPaperImages(p.reprint)
     const canvas = document.createElement('canvas')
     typesetPage(canvas, p.reprint, pageAspect(p))
 

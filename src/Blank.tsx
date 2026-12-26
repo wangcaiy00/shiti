@@ -26,11 +26,12 @@ import { rectangle, rectStyle, pos } from './common'
 import { wholeBook, downloadPng, lessonImage, pageAspect, download } from './blankImage'
 import { type Exam, type Page, type Rect } from './model'
 import {rebuildPaper} from './responseSlots.mjs'
+import { hasLegacyPaperLayout, markLegacyFigureCrop, preferredCachedPaper } from './figure-cache.mjs'
 import { reorderExamPages } from './grouping'
 import { Lesson } from './Lesson'
 import { PaperEditor } from './PaperEditor'
 import { type Paper, type Block, blockNames, drawingNames } from './paperTypes'
-import { type TaskBox, typesetPage } from './paperLayout'
+import { preloadPaperImages, type TaskBox, typesetPage } from './paperLayout'
 
 type Props = {
   exam: Exam
@@ -46,6 +47,7 @@ function describe(b: Block) {
   return (
     b.text ||
     b.rows?.map((r) => r.join('  ')).join('  ') ||
+    (b.imageUrl ? '原卷高清插图' : '') ||
     b.items?.map((i) => drawingNames[i.icon]).join('、') ||
     ''
   )
@@ -175,15 +177,27 @@ export function Blank({
     const targetUrl = p.url
     const key = sourceKey(p)
     // Restrict reuse to this account's local library, exact file, page and rotation.
-    const saved =
-      key &&
-      exams
-        .flatMap((e) => e.pages)
-        .find((other) => sourceKey(other) === key && other.reprint?.blocks.length)?.reprint
+    const saved = key && preferredCachedPaper(exams.flatMap((e) => e.pages)
+      .filter((other) => sourceKey(other) === key && other.reprint?.blocks.length)
+      .map((other) => other.reprint)) as Paper | undefined
     async function read() {
       try {
         if (saved) {
-          saveByUrl(targetUrl, saved)
+          if (!hasLegacyPaperLayout(saved)) {
+            saveByUrl(targetUrl, saved)
+            return
+          }
+          // The same uploaded photo may refer to a previous crop algorithm. Keep
+          // the handwritten-free text and manual corrections, but re-crop the
+          // photo figures before saving the new blank-paper copy.
+          if (vision && !exam.sample) {
+            try {
+              const data = await api<Paper>('ai/blank', 'POST', { url: p.url, format: 'crop', blocks: saved.blocks }, controller.signal)
+              if (!controller.signal.aborted) saveByUrl(targetUrl, { ...saved, blocks: data.blocks })
+            } catch {
+              if (!controller.signal.aborted) saveByUrl(targetUrl, markLegacyFigureCrop(saved))
+            }
+          } else if (!controller.signal.aborted) saveByUrl(targetUrl, markLegacyFigureCrop(saved))
           return
         }
         if (!vision || exam.sample) throw Error('按原版式重建需要配置视觉模型。可导入本页的校对稿。')
@@ -209,7 +223,10 @@ export function Blank({
     }
     const visible = preview.current
     let resize: ResizeObserver | undefined
-    const renderPreview = () => {
+    let cancelled = false
+    const renderPreview = async () => {
+      await preloadPaperImages(display)
+      if (cancelled) return
       // Downsample once at the actual display density so thin strokes and
       // table rules survive mobile previews. Exports render at full 4096px.
       const master = (canvas.current ??= document.createElement('canvas'))
@@ -231,12 +248,16 @@ export function Blank({
     if (previewEditing) {
       const timer = setTimeout(renderPreview, 140)
       return () => {
+        cancelled = true
         clearTimeout(timer)
         resize?.disconnect()
       }
     }
     renderPreview()
-    return () => resize?.disconnect()
+    return () => {
+      cancelled = true
+      resize?.disconnect()
+    }
   }, [display, aspect, previewEditing])
   function focusBlock(i: number) {
     setView('clean')
@@ -253,12 +274,19 @@ export function Blank({
     try {
       if (diagram && plan) {
         const figures = plan.blocks.filter((b) => b.type === 'figure')
-        const data = await api<Paper>('ai/blank', 'POST', { url: page.url, format: 'diagram', figures })
-        let n = 0
-        const blocks = plan.blocks.map((b) => (b.type === 'figure' ? data.blocks[n++] : b))
-        change({ ...plan, original: plan.original || plan.blocks, blocks })
-        if (JSON.stringify(figures) === JSON.stringify(data.blocks))
-          fail('复核结果未变，请对照原卷确认视角和位置。')
+        if (figures.some((b) => b.sourceBox)) {
+          const data = await api<Paper>('ai/blank', 'POST', { url: page.url, format: 'crop', blocks: plan.blocks })
+          change({ ...plan, original: plan.original || plan.blocks, blocks: data.blocks })
+          if (data.blocks.some((b) => b.type === 'figure' && b.uncertain))
+            fail('部分插图边界无法确认，请对照原卷核对后再导出。')
+        } else {
+          const data = await api<Paper>('ai/blank', 'POST', { url: page.url, format: 'diagram', figures })
+          let n = 0
+          const blocks = plan.blocks.map((b) => (b.type === 'figure' ? data.blocks[n++] : b))
+          change({ ...plan, original: plan.original || plan.blocks, blocks })
+          if (JSON.stringify(figures) === JSON.stringify(data.blocks))
+            fail('复核结果未变，请对照原卷确认视角和位置。')
+        }
       } else {
         const data = await extract(page, undefined, true)
         change({
@@ -271,6 +299,16 @@ export function Blank({
     } finally {
       setBusy('')
     }
+  }
+  async function retryTables() {
+    if (busy || pending >= 0 || edit || !plan) return
+    setBusy('正在复核表格版式…')
+    try {
+      const result = await api<Paper>('ai/blank', 'POST', { url: page.url, format: 'table', blocks: plan.blocks })
+      if (result.blocks.some(b => (b.type === 'table' || b.table?.length) && !b.tableStyle)) fail('部分表格版式无法确认，请对照原卷核对。')
+      change({ ...plan, original: plan.original || plan.blocks, blocks: result.blocks })
+    } catch(e) { fail((e as Error).message) }
+    finally { setBusy('') }
   }
   function solve(q: TaskBox) {
     if (canvas.current && ready) setLesson({ prompt: q.prompt, image: lessonImage(canvas.current, q) })
@@ -334,6 +372,7 @@ export function Blank({
     setBusy('准备高清文件…')
     try {
       if (format === 'png') {
+        await preloadPaperImages(plan)
         const hi = document.createElement('canvas')
         typesetPage(hi, plan, aspect, 4096)
         await downloadPng(hi, exam.name, index)
@@ -345,7 +384,7 @@ export function Blank({
       setBusy('')
     }
   }
-  const figure = plan?.blocks.findIndex((b) => b.type === 'figure') ?? -1
+  const figure = plan?.blocks.findIndex((b) => b.type === 'figure' && !b.imageUrl && b.items?.length) ?? -1
   const original = view === 'original' || !display?.blocks.length
   const failed = exam.pages.findIndex((p) => p.reprint?.error)
   function handleBack() {
@@ -726,7 +765,7 @@ export function Blank({
                       disabled={!ready || pending >= 0}
                       onClick={() => retry(true)}
                     >
-                      模型复核
+                      {plan?.blocks.some((b) => b.type === 'figure' && b.sourceBox) ? '重新裁切插图' : '模型复核'}
                     </button>
                   )}
                 </div>
@@ -735,6 +774,9 @@ export function Blank({
                 <>
                   <div className="blank-edit">
                     <b>逐项校对</b>
+                    {vision && plan?.blocks.some(b => b.type === 'table' || b.table?.length) && (
+                      <button className="text" disabled={!ready || pending >= 0 || Boolean(busy)} onClick={retryTables}>复核表格版式</button>
+                    )}
                     <button
                       title="撤销"
                       disabled={!ready || !history.length}

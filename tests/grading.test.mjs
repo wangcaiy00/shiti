@@ -30,12 +30,15 @@ const sample = {
   diagram: false,
 }
 const payload = (items = [sample]) => JSON.stringify({ subject: '数学', items })
-async function responder(t, answers) {
+async function responder(t, answers, ink) {
   let calls = 0
   const server = createServer(async (req, res) => {
-    for await (const _ of req) {
-    }
-    const content = answers[calls++] ?? 'invalid'
+    let raw=''
+    for await (const chunk of req) raw+=chunk
+    let guide=''
+    try { guide=JSON.parse(raw).messages[0].content } catch {}
+    const typed=ink && (guide.includes('只做手写笔迹转录') ? ink.student : guide.includes('只识别红色笔迹') ? ink.teacher : null)
+    const content = typed ? JSON.stringify(typed) : answers[calls++] ?? 'invalid'
     res.writeHead(200, { 'Content-Type': 'application/json' })
     res.end(JSON.stringify({ choices: [{ message: { content } }] }))
   })
@@ -281,7 +284,7 @@ test('scan cache automatically upgrades legacy v1 scans and supports explicit re
     1,
   )
   const first = await a.scan(body)
-  assert.equal(first.version, 6)
+  assert.equal(first.version, 11)
   assert.equal(
     JSON.parse(db.prepare('SELECT result FROM scans').get().result).byMode.homework.items[0].id,
     'prior',
@@ -391,7 +394,7 @@ test('homework mode grades ungraded diagram/table, blank, and word problems with
     recheckWrong,
     payload([{ ...sample, mark: 'none', student: '52', studentCorrect: false }]),
     recheckWrong,
-  ])
+  ], {student:{student:'52',discarded:[],status:'written',evidence:'黑笔52',confidence:.95},teacher:{mark:'none',correction:'',confidence:.95}})
   const svc = local(db, 'u1', m2, () => {})
   const url = 'data:image/jpeg;base64,' + readFileSync('tests/sheet.jpg').toString('base64')
   const gradedRes = await svc.scan({ url, sourceId: 's1', name: 'hw', pageNo: 1, mode: 'graded' })
@@ -644,4 +647,95 @@ test('same-digest re-scan updates unedited mistake prompt and links homework mod
   await svc.scan({ url, sourceId: 's1', name: '数学验收', pageNo: 2, refresh: true, mode: 'graded' })
   const rowCustom = db.prepare('SELECT prompt FROM mistakes WHERE owner=? AND id=?').get('u1', mistakeId)
   assert.equal(rowCustom.prompt, '自定义校对：5角8分 = （　　）元')
+})
+
+
+import { preserveDiagramBox, shouldKeepInitialStudent } from '../server/grading.mjs'
+test('OCR fragments cannot collapse visual inputs, and blank cropped readings cannot erase an answer',()=>{
+  assert.deepEqual(preserveDiagramBox([100,200,500,430],[300,305,380,350]),[100,200,500,430])
+  assert.deepEqual(preserveDiagramBox([100,200,500,430],[200,300,510,450]),[100,200,510,450])
+  assert.equal(shouldKeepInitialStudent({student:'37'},{student:''}),true)
+  assert.equal(shouldKeepInitialStudent({student:''},{student:''}),false)
+})
+
+import { sameAnswerReading, ocrConfirmsInitialNumber } from '../server/grading.mjs'
+test('multi-blank readings and OCR-supported numeric answers are checked consistently',()=>{
+  assert.equal(sameAnswerReading('踢球，11；唱歌，4；21','喜欢（踢球）的人最多，有11人；喜欢（唱歌）的人最少，有4人；共有21人'),true)
+  assert.equal(ocrConfirmsInitialNumber({student:'37',box:[100,400,800,500]},[{text:'3.全班共有(37)名同学。',l:120,t:420,r:700,b:457}]),true)
+})
+
+import { separateInk } from '../server/ink-evidence.mjs'
+import { applyIndependentInk,needsIndependentInkReading } from '../server/grading.mjs'
+test('red pen is separated with no erased dark neutral answer, and black correction is final',()=>{
+  const width=40,height=40, rgb=Buffer.alloc(width*height*3,200)
+  const put=(x,y,v)=>rgb.set(v,(y*width+x)*3)
+  for(let y=12;y<20;y++){put(12,y,[30,30,30]);put(22,y,[180,45,50])}
+  const layers=separateInk(rgb,width,height)
+  assert.ok(layers.redPixels===8)
+  assert.deepEqual([...layers.student.subarray((15*width+12)*3,(15*width+12)*3+3)],[30,30,30])
+  assert.deepEqual([...layers.student.subarray((15*width+22)*3,(15*width+22)*3+3)],[200,200,200])
+  assert.deepEqual([...layers.teacher.subarray((15*width+22)*3,(15*width+22)*3+3)],[180,45,50])
+  const q={student:'2.44',answer:'0.74',mark:'cross',reason:'划掉',_initialCorrect:false}
+  assert(needsIndependentInkReading(q))
+  applyIndependentInk(q,{status:'corrected',student:'0.74',discarded:['2.44'],confidence:.96,evidence:'旁边补写'},{mark:'none',correction:'',confidence:1})
+  assert.equal(q.student,'0.74');assert.equal(q.mark,'none');assert.equal(q._recheckedCorrect,true)
+  assert.deepEqual(q.inkEvidence.discarded,['2.44'])
+  const missing={student:'365；366；52；2',answer:'365；366；52；2',mark:'none'}
+  applyIndependentInk(missing,{status:'written',student:'365；366；未填；未填',discarded:[],confidence:.96},{mark:'none',correction:'52；2',confidence:.95})
+  assert.equal(missing.student,'365；366；未填；未填')
+  assert.equal(missing.inkEvidence.teacherCorrection,'52；2')
+  assert.equal(missing._inkIncomplete,true)
+})
+
+import { amountReading,gradeCurrencyPanels } from '../server/currency-grade.mjs'
+test('independent currency values are compared in integer fen and Chinese reads',()=>{
+  const p=[{certain:true,cents:74,amount:'0.74',explanation:'74分'},{certain:true,cents:1242,amount:'12.42',explanation:'1242分'}]
+  assert.equal(amountReading(74),'零点七四')
+  assert.equal(amountReading(1242),'十二点四二')
+  assert.equal(gradeCurrencyPanels(p,'0.74；零点七四元；12.42;十二点四二').match,true)
+  assert.equal(gradeCurrencyPanels(p,'0.74；二点七四元；12.42;十二点四二').match,false)
+  assert.equal(gradeCurrencyPanels(p,'0.74；2.44；零点七四元；12.42;十二点四二').match,null)
+  assert.equal(gradeCurrencyPanels([{certain:false,cents:null}],'0.74'),null)
+})
+
+import { complete } from '../server/deepseek.mjs'
+import { structured } from '../server/vision.mjs'
+import { exactBooleanAnswer, corroboratedSubsetError, decidePage } from '../server/grading.mjs'
+test('explicit mathematical judgment survives an irrelevant crop disagreement and unavailable verifier',async()=>{
+  assert.equal(exactBooleanAnswer('3角7分=3.7元').answer,'×')
+  assert.equal(exactBooleanAnswer('7.3-1.2=6.1').answer,'√')
+  assert.equal(exactBooleanAnswer('2.8>3.1').answer,'×')
+  assert.equal(exactBooleanAnswer('3米=3千克'),null)
+  const q={prompt:'3角7分=3.7元',student:'√',answer:'×',explanation:'3角7分=0.37元',reason:'判断错误',topic:'判断',mark:'none',confidence:.95,diagram:false,_cropDisputed:true,originalReading:{student:'√',answer:'×',mark:'none',confidence:.95}}
+  await decidePage({}, {items:[q]}, 'graded')
+  assert.equal(q.verdict,'wrong');assert.equal(q.answer,'×');assert.equal(q.verified,true)
+})
+test('failure to verify unrelated picture groups does not erase a corroborated subset addition error',async()=>{
+  const table={prompt:'用画“正”字的方法整理上图中的数据。',student:'跳绳：正一，6；排球：正正正一，16；游泳：正正下，13；踢足球：正正，10',confidence:.93,originalReading:{student:'跳绳：正一，6；排球：正正正正，16；游泳：正正下，13；踢足球：正正，10',answer:'跳绳6人，排球16人，游泳13人，踢足球10人',confidence:.90}}
+  const q={prompt:'喜欢（ ）的人最多，有（ ）人；喜欢（ ）的人最少，有（ ）人，喜欢跳绳和踢足球的共有（ ）人。',student:'喜欢（排球）的人最多，有（16）人；喜欢（跳绳）的人最少，有（6）人，喜欢跳绳和踢足球的共有（21）人。',answer:'排球，16；跳绳，6；21',confidence:.93,originalReading:{student:'排球，16；跳绳，6；21',answer:'排球，16；跳绳，6；16',confidence:.95,mark:'none'},_cropDisputed:true,diagram:true,mark:'none',reason:'',_contradictoryEcho:true}
+  const partial=corroboratedSubsetError(q,[table,q],[])
+  assert.equal(partial.match,false);assert.match(partial.answer,/16人/)
+  assert.equal(corroboratedSubsetError(q,[table,q],[{name:'跳绳',count:7}]),null)
+  assert.equal(corroboratedSubsetError({...q,student:q.student.replace('21','16')},[table,q],[]),null)
+  q._quantityPartial=partial
+  await decidePage({}, {items:[q]}, 'graded')
+  assert.equal(q.verdict,'wrong');assert.match(q.answer,/16人/)
+})
+test('recognition deadline includes slow API time and stops retrying on timeout',async(t)=>{
+  let calls=0
+  const server=createServer(async(req,res)=>{
+    for await(const _ of req){}
+    calls++
+    // deliberately never return model tokens before the request's deadline
+    const timer=setTimeout(()=>{if(!res.destroyed)res.end('{}')},3000)
+    res.on('close',()=>clearTimeout(timer))
+  })
+  server.listen(0,'127.0.0.1');await once(server,'listening');t.after(()=>server.close())
+  const cfg={model:'test',apiKey:'synthetic-only',endpoint:'http://127.0.0.1:'+server.address().port,timeoutMs:5000,maxTokens:100,vision:true,deadlineAt:Date.now()+300,maxStructuredAttempts:1}
+  const start=Date.now()
+  await assert.rejects(structured(cfg,'测试',{},x=>x),/超时|预算/)
+  assert.ok(Date.now()-start<1500)
+  assert.equal(calls,1)
+  await assert.rejects(complete({...cfg,deadlineAt:Date.now()-1},[{role:'user',content:'test'}]),/预算/)
+  assert.equal(calls,1)
 })

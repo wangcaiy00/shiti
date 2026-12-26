@@ -4,6 +4,7 @@ import { needsReadings, normalizePromptSlot, rebuildPaper } from '../src/respons
 import { loadProof } from './proofs.mjs'
 import { originals } from './sources.mjs'
 import { layout, teach } from './workbook.mjs'
+import { hasLegacyPaperLayout, hasLegacyFigureCrop, markLegacyFigureCrop } from '../src/figure-cache.mjs'
 import { groupPages } from './grouping.mjs'
 import { structured } from './vision.mjs'
 import { boundaryPlans } from './structure.mjs'
@@ -13,7 +14,7 @@ import { variations, requireThat as check } from './deepseek.mjs'
 
 const hash = (value) => createHash('sha256').update(value).digest('hex')
 const validId = (x) => typeof x === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(x)
-const SCAN_VERSION = 6
+const SCAN_VERSION = 11
 const inFlight = new Map()
 function manuallyCorrect(q, decisions) {
   return (
@@ -464,7 +465,7 @@ export function local(db, owner, model, limit) {
         '无法读取图片，请重新上传。',
       )
       const { width, height } = meta
-      const page = await grade(model, url, { mode })
+      const page = await grade(model, url, { mode, pageBudgetMs: 65000 })
       page.version = SCAN_VERSION
       page.revision = randomUUID()
       page.edges = {
@@ -614,7 +615,7 @@ export function local(db, owner, model, limit) {
         : [...(main.parts || []).map((p) => region(0, p)), region(0, main), region(1, continuation)]
       limit(owner)
       const joint = await compositeCrop(regions)
-      const answers = await gradeBoundary(model, plans, mode, joint.crop)
+      const answers = await gradeBoundary({ ...model, deadlineAt: Date.now() + 18000, timeoutMs: Math.min(model.timeoutMs, 18000), maxStructuredAttempts: 1 }, plans, mode, joint.crop)
       for (const [i, q] of answers.entries()) {
         if (!q) continue
         const { main, side } = plans[i]
@@ -684,7 +685,17 @@ export function local(db, owner, model, limit) {
     blank: async (body) => {
       if (body.format === 'paper' && !body.refresh && body.source) {
         const proof = await loadProof(db, owner, body.source)
-        if (proof) return proof
+        if (proof) {
+          if (!hasLegacyPaperLayout(proof)) return proof
+          if (model.vision && model.apiKey && body.url) {
+            await limit(owner)
+            try {
+              const upgraded = await layout(model, { format: 'crop', url: body.url, blocks: proof.blocks })
+              return { ...proof, blocks: upgraded.blocks }
+            } catch { return markLegacyFigureCrop(proof) }
+          }
+          return hasLegacyFigureCrop(proof) ? markLegacyFigureCrop(proof) : proof
+        }
       }
       if (body.format !== 'proof') await limit(owner)
       const paper = await layout(model, body)
@@ -713,7 +724,7 @@ export function local(db, owner, model, limit) {
     },
     group: async (body) => {
       await limit(owner)
-      return groupPages(model, body)
+      return groupPages({...model,deadlineAt:Date.now()+16000,timeoutMs:Math.min(model.timeoutMs,10000),maxStructuredAttempts:1}, body)
     },
     lesson: (body) => teach(model, body),
     variants: (questions) => checkedVariants(model, questions, variations),

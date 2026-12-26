@@ -104,7 +104,7 @@ export async function planUploadGrouping(
       fallbackSubject,
     })),
     candidates,
-  })
+  }, AbortSignal.timeout(20000))
 }
 
 export function reorderExamPages(exam: Exam, from: number, to: number): Exam {

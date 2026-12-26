@@ -17,6 +17,52 @@ import { questionRect } from '../server/crop.mjs'
 import { local } from '../server/local.mjs'
 import { modelConfig } from '../server/deepseek.mjs'
 
+import { findOralGrid, rebuildOralGrid } from '../server/oral-grid.mjs'
+import { readPage } from '../server/grading.mjs'
+test('overlapping oral calculation columns do not reject the entire scan',()=>{
+  const base={sourceNumber:'1',topic:'口算',mark:'none',confidence:.98,diagram:false,reason:'',explanation:'',answer:'12',student:'12'}
+  const a={...base,prompt:'3×4=',box:[100,100,250,240]}
+  const b={...base,prompt:'5×2=',box:[100,150,250,185]}
+  const p=readPage({subject:'数学',materials:[],items:[a,b]})
+  assert.equal(p.items.length,2);assert.ok(p.items.every(q=>q._layoutDisputed))
+  assert.throws(()=>readPage({subject:'数学',materials:[],items:[a,{...b,prompt:'有5盒苹果，一共有几个？'}]}))
+})
+test('oral calculation columns use independent rows, stable numbering, and recover a missing OCR cell', async t=>{
+  const s=(text,l,y)=>({text,l,t:y,r:l+110,b:y+18})
+  const spans=[{text:'1.口算。',l:60,t:100,r:180,b:120},
+    s('4×6=24',150,145),s('30×3=90',150,205),
+    s('42÷7=6',470,145),s('056÷8=7',470,175),s('70÷7=10',470,205),
+    {text:'2.脱式计算。',l:60,t:250,r:220,b:270}]
+  const original=[{prompt:'口算：4×6=\n8×2=\n30×3=',student:'24；16；90',sourceNumber:'1',box:[140,140,280,224]},
+    {prompt:'口算：42÷7=\n56÷8=\n70÷7=',student:'6；7；9',sourceNumber:'1',box:[460,140,600,224]}]
+  const unrelated={prompt:'90+3=',sourceNumber:'2',box:[140,280,250,310]}
+  const page={subject:'数学',items:[...original,unrelated]}
+  const grid=findOralGrid(page,spans)
+  assert.equal(grid.cells.length,6)
+  assert.equal(grid.cells[1].k,'8*2')
+  assert.equal(grid.cells[1].inferred,true)
+  assert.equal(grid.cells[4].k,'56/8')
+  assert.ok(grid.cells[0].box[3]<=grid.cells[1].box[1])
+  t.mock.method(globalThis,'fetch',async(_url,{body})=>{
+    const request=JSON.parse(body)
+    assert.doesNotMatch(request.messages[1].content[0].text,/8\*2|8×2|student|24/)
+    const items=grid.cells.map((c,i)=>({id:c.id,printed:c.k+'=',student:['24','16','90','6','7','9'][i],status:'written',confidence:.98}))
+    return Response.json({choices:[{message:{content:JSON.stringify({items})}}]})
+  })
+  const prepared={width:1000,height:1000,levelRgb:Buffer.alloc(3000000,255)}
+  assert.equal(await rebuildOralGrid({endpoint:'http://127.0.0.1',timeoutMs:1000,maxTokens:1000},prepared,page,spans),true)
+  assert.deepEqual(page.items.slice(0,6).map(q=>q.sourceNumber),['1-1','1-2','1-3','1-4','1-5','1-6'])
+  assert.equal(page.items.at(-1),unrelated)
+  assert.deepEqual(page.items.slice(0,6).map(q=>q.student),['24','16','90','6','7','9'])
+  for(const q of page.items.slice(0,6))q.originalReading={student:q.student,answer:q.answer,mark:q.mark,confidence:q.confidence}
+  await decidePage({}, {items:page.items.slice(0,6)},'homework')
+  // Exact arithmetic judges wrong answers, rather than assuming all are correct.
+  assert.equal(page.items[5].verdict,'wrong')
+  assert.equal(page.items[5].answer,'10')
+  assert.equal(page.items.slice(0,5).every(q=>q.verdict==='right'),true)
+})
+
+
 const sample = {
   box: [70, 150, 880, 245],
   prompt: '37 + 25 =',
@@ -284,7 +330,7 @@ test('scan cache automatically upgrades legacy v1 scans and supports explicit re
     1,
   )
   const first = await a.scan(body)
-  assert.equal(first.version, 11)
+  assert.equal(first.version, 12)
   assert.equal(
     JSON.parse(db.prepare('SELECT result FROM scans').get().result).byMode.homework.items[0].id,
     'prior',

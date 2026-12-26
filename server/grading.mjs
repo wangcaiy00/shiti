@@ -2,6 +2,7 @@ import { readCurrencyPanels } from './currency-vision.mjs'
 import { wantsCurrencyFacts, gradeCurrencyPanels } from './currency-grade.mjs'
 import { wantsGroupCount, readGroupCounts, readTallyTable, supportsCountAnswer, countAnswer } from './visual-quantity.mjs'
 import { separateInk, readStudentInk, readTeacherInk } from './ink-evidence.mjs'
+import { rebuildOralGrid } from './oral-grid.mjs'
 import { compositeCrop } from './crop.mjs'
 import { locatePageEdges, organize, toRect, validBox, withMaterial } from './structure.mjs'
 import { moneyConversion, normalizePromptSlot, splitResponse } from '../src/responseSlots.mjs'
@@ -111,7 +112,7 @@ export function evaluateExpression(prompt) {
   if (/[\d０-９]\s+[\d０-９]/.test(prompt)) return null
   let raw = prompt
     .normalize('NFKC')
-    .replace(/^(?:脱式计算|递等式计算|用递等式计算|列竖式计算|竖式计算|直接写出得数|直接写得数|口算|我会算|算一算|计算下列各题|计算)[。：:.,\s]*\n/, '')
+    .replace(/^(?:脱式计算|递等式计算|用递等式计算|列竖式计算|竖式计算|直接写出得数|直接写得数|口算|我会算|算一算|计算下列各题|计算)[。：:.,\s]+/, '')
     .replace(/（/g, '(')
     .replace(/）/g, ')')
     .replace(/[−－]/g, '-')
@@ -307,7 +308,7 @@ export function answersEquivalent(student, answer) {
   return null
 }
 
-function readPage(result) {
+export function readPage(result) {
   const subject = field(result.subject, 20, true)
   valid(Array.isArray(result.items) && result.items.length <= 60)
   const { items: rows, materials } = organize(result)
@@ -358,10 +359,14 @@ function readPage(result) {
     const [l, t, r, b] = a.box
     for (const u of items.slice(i + 1)) {
       const [x, y, z, w] = u.box
-      valid(
-        Math.max(0, Math.min(r, z) - Math.max(x, l)) * Math.max(0, Math.min(b, w) - Math.max(y, t)) <
-          0.65 * Math.min((r - l) * (b - t), (z - x) * (w - y)),
-      )
+      const overlap=Math.max(0,Math.min(r,z)-Math.max(l,x))*Math.max(0,Math.min(b,w)-Math.max(t,y))
+      if(overlap>=.65*Math.min((r-l)*(b-t),(z-x)*(w-y))){
+        const oral=q=>!q.diagram&&!q.flow&&/^(?:口算[：:\s]*)?\d+(?:\.\d+)?\s*[+＋−\-－×*÷/]\s*\d+(?:\.\d+)?\s*[=＝]\s*$/.test(q.prompt)
+        // The first oral calculation may be given the whole column's box.
+        // Preserve distinct calculations for the OCR grid repair.
+        valid(a.sourceNumber&&a.sourceNumber===u.sourceNumber&&oral(a)&&oral(u)&&cleanCompare(a.prompt)!==cleanCompare(u.prompt))
+        a._layoutDisputed=true;u._layoutDisputed=true
+      }
     }
   }
   return { subject, items, materials }
@@ -532,6 +537,7 @@ async function runPool(list, concurrency, fn) {
 function expandBundledGridItems(page, spans) {
   if (!page.items?.length) return
   const expanded = []
+  const gridNumbers = new Map()
   for (const q of page.items) {
     if (q.diagram || q.flow || q.material) {
       expanded.push(q)
@@ -544,7 +550,7 @@ function expandBundledGridItems(page, spans) {
       .filter(Boolean)
     const exprs = []
     for (const tok of rawTokens) {
-      const cleaned = tok.replace(/^\d{1,2}[.．、)\s]+(?=\d+\s*[+＋−\-－×*÷/])/, '').trim()
+      const cleaned = tok.replace(/^(?:\d{1,2}[.．、]\s*)?(?:口算|直接写出得数|直接写得数|脱式计算|竖式计算|列竖式计算)[：:。\s]*(?:[（(]\d+分[）)])?\s*/,'').replace(/^\d{1,2}[.．、)\s]+(?=\d+\s*[+＋−\-－×*÷/])/, '').trim()
       if (arithmetic(cleaned) !== undefined || evaluateExpression(cleaned)) {
         exprs.push(cleaned.endsWith('=') ? cleaned : cleaned.replace(/[=＝]\s*$/, '') + '=')
       }
@@ -554,14 +560,18 @@ function expandBundledGridItems(page, spans) {
       continue
     }
     const studentParts = (q.student || '')
-      .split(/[；;\n]+/)
+      .split(/[；;\n，,]+/)
       .map((s) => s.trim())
-      .filter(Boolean)
     const answerParts = (q.answer || '')
       .split(/[；;\n]+/)
       .map((s) => s.trim())
       .filter(Boolean)
     const [ql, qt, qr, qb] = q.box
+    const narrowColumn=(qr-ql)<240 && (qb-qt)>(qr-ql)*.38
+    const key=String(q.sourceNumber||'')
+    const prior=gridNumbers.get(key)
+    const start=prior && Math.abs(prior.top-qt)<100 ? prior.count : 0
+    gridNumbers.set(key,{top:qt,count:start+exprs.length})
     const localSpans = (spans || []).filter(
       (s) => s.r > ql - 35 && s.l < qr + 35 && s.b > qt - 25 && s.t < qb + 35,
     )
@@ -614,7 +624,7 @@ function expandBundledGridItems(page, spans) {
           Math.min(1000, Math.round(bottom)),
         ]
       } else {
-        const cols = exprs.length % 3 === 0 ? 3 : exprs.length % 2 === 0 ? 2 : 1
+        const cols = narrowColumn ? 1 : exprs.length % 3 === 0 ? 3 : exprs.length % 2 === 0 ? 2 : 1
         const rowsCount = Math.ceil(exprs.length / cols)
         const c = idx % cols,
           r = Math.floor(idx / cols)
@@ -634,16 +644,19 @@ function expandBundledGridItems(page, spans) {
       return {
         ...q,
         box,
-        sourceNumber: q.sourceNumber ? `${q.sourceNumber}-${idx + 1}` : String(idx + 1),
+        sourceNumber: q.sourceNumber ? `${q.sourceNumber}-${start+idx+1}` : String(start+idx+1),
         prompt: expr,
         student: st,
+        mark: 'none',
+        answerBox: undefined,
+        confidence: st && extractStudentNumber(st) ? q.confidence : Math.min(q.confidence,.55),
         answer: ans,
         explanation: ev ? `${expr.replace(/=$/, '')} = ${ev.display}` : q.explanation,
         reason: st && ev && extractStudentNumber(st)?.num !== Number(ev.value) ? `计算错误，应为 ${ev.display}` : '',
         _initialCorrect:
           st && ev && extractStudentNumber(st)
             ? extractStudentNumber(st).num === Number(ev.value)
-            : q._initialCorrect,
+            : undefined,
       }
     })
     expanded.push(...cellItems)
@@ -672,6 +685,7 @@ export async function grade(config, image, { mode = 'graded', pageBudgetMs } = {
   if(bounded) config={...config,deadlineAt:Math.min(deadlineAt,Date.now()+22000),timeoutMs:Math.min(config.timeoutMs,10000),maxStructuredAttempts:1}
 
   locatePageEdges(page, spans)
+  if(prepared) await rebuildOralGrid(config,prepared,page,spans).catch(()=>false)
   expandBundledGridItems(page, spans)
   for (const q of page.items)
     q.originalReading = {
@@ -754,7 +768,7 @@ export async function grade(config, image, { mode = 'graded', pageBudgetMs } = {
       const [l, t, r, b] = q.box
       const [x, y, z, w] = aligned[i].levelBox
       const constrained = q.material || q.flow
-      q._levelBox = constrained
+      q._levelBox = q._oralGrid ? q.box : constrained
         ? [
             Math.min(l, x),
             Math.max(t - 12, Math.min(t, y)),
@@ -800,7 +814,7 @@ export async function grade(config, image, { mode = 'graded', pageBudgetMs } = {
         }
       }
       q.box = originalBox(q._levelBox)
-      q.grounded = aligned[i].grounded
+      q.grounded = q._oralGrid || aligned[i].grounded
       q._redInfo = inspectBoxRedInk(q._levelBox, prepared.redComps)
       withMaterial(q, q.material)
     })
@@ -829,6 +843,7 @@ export async function grade(config, image, { mode = 'graded', pageBudgetMs } = {
     const candidates = []
     for (const q of page.items) {
       if (q.flow || currencyCandidates.includes(q)) continue
+      if(q._oralGrid&&!q._oralUncertain&&q.student&&q.confidence>=.90&&!q._redInfo?.hasLocalRedMark&&!q._redInfo?.coveredBySectionStroke)continue
       // A single shared illustration audit replaces repeated reads of the
       // same picture. Preserve the crop check for unclear or corrected ink.
       if (quantityMaterials.has(q.material) && supportsCountAnswer(q.prompt) &&
@@ -1455,6 +1470,19 @@ export async function decidePage(config, page, mode) {
       q.answer=r.answer;q.solution=r.answer;q.detail=r.explanation;q.verified=true
       q.reason=r.match?'':'该判断应为 '+r.answer+'。'+r.explanation
     }
+    if(q._oralGrid){
+      if(q.solution)q.answer=q.solution
+      if(!q._oralUncertain&&q.matches!==undefined&&q.confidence>=.90&&q.mark==='none'&&!q._redInfo?.hasLocalRedMark){
+        q.verdict=q.matches?'right':'wrong';q.basis='独立口算单元核验'+(q.matches?'正确':'判错');q.reason=q.matches?'':'正确结果：'+q.solution
+      }
+      if(q._oralUncertain&&!q.student&&!['tick','cross'].includes(q.mark)){
+        q.verdict='review';q.basis='该格手写答案未读清';q.reason='未能可靠转录作答，不按空白判错。'
+      }
+    }
+    delete q._oralGrid
+    delete q._oralUncertain
+    if(q._layoutDisputed&&!q.grounded){q.verdict='review';q.basis='口算区域重叠，定位尚未核验';q.reason='请重新识别该页，避免将邻题作答错配。'}
+    delete q._layoutDisputed
     delete q._exactBoolean
     if (q.verdict === 'wrong' && !q.reason) q.reason = '需结合解题步骤核对'
     delete q._contradictoryEcho

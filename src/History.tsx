@@ -714,17 +714,23 @@ export function History({
                         toggleEv()
                       }}
                     >
-                      {r.ai && (
-                        <div className="evidence-brief">
-                          <b>{r.ai.topic}</b> · {r.ai.basis}
-                          {(r.ai.student || (r.ai.verified && r.ai.solution)) && (
-                            <span className="evidence-answers">
-                              {r.ai.student ? ` · 错答 ${r.ai.student}` : ''}
-                              {r.ai.verified && r.ai.solution ? ` · 正答 ${r.ai.solution}` : ''}
-                            </span>
-                          )}
-                        </div>
-                      )}
+                      {r.ai && (() => {
+                        const wasRight = /正确/.test(r.ai.basis || '')
+                        const basisText = wasRight
+                          ? `已收录错题（原判：${r.ai.basis}）`
+                          : r.ai.basis
+                        return (
+                          <div className="evidence-brief">
+                            <b>{r.ai.topic}</b> · {basisText}
+                            {(r.ai.student || (r.ai.verified && r.ai.solution)) && (
+                              <span className="evidence-answers">
+                                {r.ai.student ? ` · ${wasRight ? '原答' : '错答'} ${r.ai.student}` : ''}
+                                {r.ai.verified && r.ai.solution ? ` · 正答 ${r.ai.solution}` : ''}
+                              </span>
+                            )}
+                          </div>
+                        )
+                      })()}
                       <details open={evOpen}>
                         <summary
                           onClick={(e) => {
@@ -745,17 +751,16 @@ export function History({
                                 ? '参考答案　' + r.ai.solution + '　' + r.ai.detail
                                 : '当前题干暂无已核验答案'}
                             </div>
-                            <a href={'/api/scans/' + r.scan} target="_blank" rel="noreferrer">
-                              查看原卷图像
-                            </a>
-                            {r.original && (
-                              <>
-                                　
+                            <div className="evidence-links">
+                              <a href={'/api/scans/' + r.scan} target="_blank" rel="noreferrer">
+                                查看原卷图像
+                              </a>
+                              {r.original && (
                                 <a href={'/api/originals/' + r.original} download>
                                   下载原文件
                                 </a>
-                              </>
-                            )}
+                              )}
+                            </div>
                           </>
                         )}
                         <hr />

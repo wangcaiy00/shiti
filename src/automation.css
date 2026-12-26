@@ -53,6 +53,15 @@
 .reading.is-right strong,
 .practice-item strong {
   color: #11704d;
+  font-size: 13px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: #e6f7ef;
+  white-space: nowrap;
+}
+.practice-item strong.is-wrong {
+  color: #be3228;
+  background: #ffecea;
 }
 .evidence {
   margin: 0 0 12px;
@@ -114,6 +123,9 @@
   border-radius: 12px;
   overflow-wrap: anywhere;
 }
+.practice-item:last-of-type {
+  margin-bottom: 24px;
+}
 .practice-item p {
   margin: 10px 0 0;
   font-size: 14px;
@@ -122,11 +134,41 @@
 .practice-item canvas {
   max-width: 100%;
 }
-.practice-item .bar b {
-  margin-right: auto;
-}
 .practice-item .bar {
   gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.practice-item .bar b {
+  margin-right: auto;
+  min-width: 0;
+  line-height: 1.4;
+}
+.practice-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.practice-btn-wrong {
+  color: #b43428;
+  border-color: #efc7c3;
+  background: #fff9f9;
+}
+.practice-btn-wrong:hover:not(:disabled) {
+  background: #ffefed;
+  border-color: #df8b83;
+  color: #9e271c;
+}
+.practice-btn-right {
+  color: #147551;
+  border-color: #bce4d4;
+  background: #f6fdf9;
+}
+.practice-btn-right:hover:not(:disabled) {
+  background: #e7f8ef;
+  border-color: #6bc4a2;
+  color: #0e6041;
 }
 .settings .record-session {
   width: 100%;

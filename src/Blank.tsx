@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from 'react'
 import {
   ArrowLeft,
   ArrowRight,
@@ -87,7 +87,8 @@ export function Blank({
   const [requestedIndex, setIndex] = useState(() =>
       Math.max(0, Math.min(exam.pages.length - 1, initialPage)),
     ),
-    [zoom, setZoom] = useState(100)
+    [zoom, setZoom] = useState(100),
+    [fitPage, setFitPage] = useState(false)
   useEffect(() => {
     if (!initialPageSeq) return
     setIndex(Math.max(0, Math.min(current.current.pages.length - 1, initialPage)))
@@ -161,6 +162,7 @@ export function Blank({
     select(false)
     draftBox(undefined)
     setZoom(100)
+    setFitPage(false)
     fail('')
     scroller.current?.scrollTo(0, 0)
   }
@@ -409,7 +411,8 @@ export function Blank({
             onClick={() => exportFile('png')}
           >
             <ImageDown />
-            <span>本页 PNG</span>
+            <span className="label-full">本页 PNG</span>
+            <span className="label-short">PNG</span>
           </button>
           {exam.pages.length > 1 && (
             <button
@@ -419,7 +422,9 @@ export function Blank({
               disabled={!bookReady}
               onClick={() => exportFile('zip')}
             >
-              <span>整卷图片 ZIP</span>
+              <ImageDown />
+              <span className="label-full">整卷图片 ZIP</span>
+              <span className="label-short">图片包</span>
             </button>
           )}
           <button
@@ -430,7 +435,8 @@ export function Blank({
             onClick={() => exportFile('pdf')}
           >
             <FileDown />
-            <span>整卷 PDF</span>
+            <span className="label-full">整卷 PDF</span>
+            <span className="label-short">PDF</span>
           </button>
         </div>
       </div>
@@ -515,20 +521,45 @@ export function Blank({
                 </button>
               )}
               <button
+                type="button"
+                className={'tool blank-fit-btn' + (fitPage ? ' active' : '')}
+                aria-pressed={fitPage}
+                title="适应整页查看"
+                onClick={() => {
+                  const next = !fitPage
+                  setFitPage(next)
+                  if (next) setZoom(100)
+                }}
+              >
+                整页
+              </button>
+              <button
                 title="缩小"
                 className="icon"
-                onClick={() => setZoom(Math.max(50, zoom - 25))}
+                onClick={() => {
+                  setFitPage(false)
+                  setZoom(Math.max(50, zoom - 25))
+                }}
                 disabled={zoom <= 50}
               >
                 <Minus />
               </button>
-              <button onClick={() => setZoom(100)} title="适合宽度">
+              <button
+                onClick={() => {
+                  setFitPage(false)
+                  setZoom(100)
+                }}
+                title="适合宽度"
+              >
                 {zoom}%
               </button>
               <button
                 title="放大"
                 className="icon"
-                onClick={() => setZoom(Math.min(350, zoom + 25))}
+                onClick={() => {
+                  setFitPage(false)
+                  setZoom(Math.min(350, zoom + 25))
+                }}
                 disabled={zoom >= 350}
               >
                 <Plus />
@@ -566,6 +597,7 @@ export function Blank({
                   }}
                 >
                   <ArrowLeft />
+                  <span className="mobile-op-label">前移</span>
                 </button>
                 <button
                   className="icon"
@@ -577,6 +609,7 @@ export function Blank({
                   }}
                 >
                   <ArrowRight />
+                  <span className="mobile-op-label">后移</span>
                 </button>
                 {splitPage && (
                   <button
@@ -601,6 +634,7 @@ export function Blank({
                   }}
                 >
                   <Trash2 />
+                  <span className="mobile-op-label">删页</span>
                 </button>
               </div>
             </div>
@@ -622,10 +656,24 @@ export function Blank({
               </div>
             </div>
           )}
-          <div className="blank-scroll" ref={scroller}>
+          {selecting && (
+            <div className="blank-select-bar" role="status">
+              <span>正在框题讲解 · 在空白卷上拖动框出整道题</span>
+              <button type="button" className="secondary small" onClick={() => select(false)}>
+                结束框选
+              </button>
+            </div>
+          )}
+          <div className={'blank-scroll' + (fitPage ? ' fit-page' : '')} ref={scroller}>
             <div
               className={'blank-sheet ' + (selecting ? 'draw-sheet' : 'drag-sheet')}
-              style={{ width: zoom + '%', aspectRatio: 1 / aspect }}
+              style={
+                {
+                  width: fitPage ? undefined : zoom + '%',
+                  aspectRatio: 1 / aspect,
+                  '--sheet-ratio': String(1 / aspect),
+                } as CSSProperties
+              }
               onPointerDown={down}
               onPointerMove={move}
               onPointerUp={end}
@@ -703,8 +751,10 @@ export function Blank({
                 className="secondary lesson-crop"
                 aria-pressed={selecting}
                 onClick={() => {
-                  select(!selecting)
+                  const next = !selecting
+                  select(next)
                   setView('clean')
+                  if (next) setMobilePane('preview')
                 }}
               >
                 <Focus />

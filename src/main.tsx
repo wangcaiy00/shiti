@@ -597,6 +597,10 @@ function App() {
 
   function openBlankFromOriginal(source: Exam, fromRoute?: string) {
     if (isChild) return
+    if (source.sample) {
+      fail('示例试卷仅供体验批改与错题组卷，请上传真实试卷照片还原空白卷。')
+      return
+    }
     const existing = exams.find(
       (e) => e.kind === 'blank' && e.sourceExamId === source.id && e.pages.length === source.pages.length && e.pages.every((p,i)=>p.url===source.pages[i].url),
     )

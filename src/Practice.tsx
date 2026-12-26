@@ -5,6 +5,12 @@ import { Lesson } from './Lesson'
 import { Popup, Crop, ImageLightbox } from './common'
 import type { Item } from './model'
 
+function formatPracticeLabel(label: string) {
+  const clean = label.trim()
+  if (/第\s*\S+\s*题/.test(clean)) return clean.replace(/\s+第\s*/, ' · 第 ')
+  return `第 ${clean} 题`
+}
+
 export function Practice({
   items,
   labels,
@@ -45,26 +51,28 @@ export function Practice({
         return (
           <section key={q.id} className="practice-item">
             <div className="bar">
-              <b>第 {labels[i]} 题</b>
+              <b>{formatPracticeLabel(labels[i])}</b>
               {saved[q.id] ? (
-                <strong>已记录 · {saved[q.id]}</strong>
+                <strong className={saved[q.id] === '练习答错' ? 'is-wrong' : 'is-right'}>
+                  已记录 · {saved[q.id]}
+                </strong>
               ) : (
-                <>
+                <div className="practice-btns">
                   <button
-                    className="secondary small"
+                    className="secondary small practice-btn-wrong"
                     disabled={busy}
                     onClick={() => record(item, '练习答错')}
                   >
                     答错了
                   </button>
                   <button
-                    className="primary small"
+                    className="secondary small practice-btn-right"
                     disabled={busy}
                     onClick={() => record(item, '练习答对')}
                   >
                     答对了
                   </button>
-                </>
+                </div>
               )}
             </div>
             {q.text ? (
@@ -96,7 +104,7 @@ export function Practice({
       {previewItem && (
         <ImageLightbox
           crop={{ pages: previewItem.item.exam.pages, q: previewItem.item.q }}
-          title={'第 ' + previewItem.label + ' 题原图'}
+          title={formatPracticeLabel(previewItem.label) + '原图'}
           close={() => setPreviewItem(undefined)}
         />
       )}

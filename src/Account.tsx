@@ -23,7 +23,7 @@ import {
   Users,
 } from 'lucide-react'
 import { Crop, ImageLightbox, Popup } from './common'
-import { dateOf, migrateLocalSite, setStoreUser, type Exam, type Question } from './model'
+import { dateTimeOf, migrateLocalSite, setStoreUser, type Exam, type Question } from './model'
 import './account.css'
 
 declare const __STANDALONE__: boolean
@@ -794,14 +794,20 @@ export function Profile({
                 type="button"
                 className="secondary small child-mode-switch-btn"
                 disabled={pending}
-                onClick={() =>
-                  run(async () => {
+                onClick={() => {
+                  if (
+                    !confirm(
+                      '即将切换为孩子学习模式（仅开放作业检查、错题复习与练习）。退出孩子模式时需要输入家长登录密码，是否继续？',
+                    )
+                  )
+                    return
+                  void run(async () => {
                     await api('auth/view-mode', 'POST', { mode: 'child' })
                     location.hash = 'home'
                     await session.refresh?.()
                     close()
                   })
-                }
+                }}
               >
                 <Baby size={15} />
                 切换为孩子学习模式
@@ -881,7 +887,7 @@ export function Profile({
                   <div>
                     <b>{p.name}</b>
                     <p>
-                      {p.subject} · {dateOf(p.time)}
+                      {p.subject} · {dateTimeOf(p.time)}
                     </p>
                   </div>
                   <div className="cloud-actions">
@@ -1721,7 +1727,7 @@ export function Tutor({
   }
   return (
     <Popup
-      title="DeepSeek 错题解析"
+      title="AI 错题解析"
       wide
       close={() => {
         controller?.abort()
@@ -1768,18 +1774,23 @@ export function Tutor({
         </details>
         <p>
           <ShieldCheck />
-          仅发送学科和上方文字给 DeepSeek。请核对题目，移除个人信息。解析仅供参考。
+          仅发送学科和上方题目文字给已配置的模型（不会上传原题图片）。请核对题目，移除个人信息。解析仅供参考。
         </p>
         {!session.ai?.configured && (
-          <p className="info">服务器尚未配置 DeepSeek 密钥。配置后可生成解题思路、知识点和变式练习。</p>
+          <p className="info">服务器尚未配置模型密钥。配置后可生成解题思路、知识点和变式练习。</p>
         )}
         <div className="actions end">
           {controller ? (
-            <button onClick={() => controller.abort()}>停止等待</button>
+            <button className="secondary" onClick={() => controller.abort()}>
+              停止等待
+            </button>
           ) : readOnly ? (
-            <button onClick={close}>关闭</button>
+            <button className="secondary" onClick={close}>
+              关闭
+            </button>
           ) : (
             <button
+              className="secondary"
               onClick={() => {
                 save({
                   ...q,

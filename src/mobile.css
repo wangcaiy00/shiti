@@ -797,21 +797,27 @@ input {
   }
 
   .right {
-    gap: 12px;
+    gap: 8px;
     margin-left: auto;
   }
 
+  .header-role-pill {
+    min-height: 38px;
+    padding: 0 10px;
+    font-size: 12.5px;
+  }
+
   .help {
-    width: 36px;
-    height: 36px;
+    width: 40px;
+    height: 40px;
     justify-content: center;
     border-radius: 10px;
   }
 
   .avatar,
   .avatar img {
-    width: 34px;
-    height: 34px;
+    width: 38px;
+    height: 38px;
   }
 
   /* Fixed frosted-glass Bottom Tab Bar */
@@ -1161,9 +1167,20 @@ input {
     justify-content: center;
     height: 40px;
     margin-bottom: -1px;
-    padding: 0 10px 6px;
-    font-size: 14px;
+    padding: 0 8px 6px;
+    gap: 4px;
+    font-size: 13.5px;
     white-space: nowrap;
+  }
+
+  .seg-tab .lucide {
+    display: none;
+  }
+
+  .merge-banner {
+    top: calc(54px + env(safe-area-inset-top));
+    padding: 10px 12px;
+    font-size: 13px;
   }
 
   .compact-actions {
@@ -1461,22 +1478,30 @@ input {
     flex: none;
   }
 
-  /* Icon-only action buttons in top bar (>= 44x44 touch targets) */
+  /* Compact icon + short label action buttons in top bar (>= 40px touch targets) */
   .review-head-actions button {
-    width: 44px;
-    height: 44px;
-    padding: 0;
-    border-radius: 11px;
+    width: auto;
+    min-width: 40px;
+    height: 40px;
+    padding: 0 10px;
+    gap: 4px;
+    border-radius: 10px;
     justify-content: center;
+    font-size: 12.5px;
+    white-space: nowrap;
   }
 
-  .review-head-actions button span {
+  .review-head-actions .label-full {
     display: none;
   }
 
+  .review-head-actions .label-short {
+    display: inline;
+  }
+
   .review-head-actions button .lucide {
-    width: 18px;
-    height: 18px;
+    width: 16px;
+    height: 16px;
   }
 
   .workspace.review.mobile-pane-list .original {
@@ -1527,11 +1552,7 @@ input {
     touch-action: pan-y pinch-zoom;
   }
   .swipe-hint {
-    display: inline;
-    flex: none;
-    margin-right: 5px;
-    color: #546681;
-    font-size: 12px;
+    display: none;
   }
 
   .board:not(.manual),
@@ -1539,16 +1560,25 @@ input {
     touch-action: manipulation;
     -webkit-touch-callout: none;
   }
-  /* Keep the stamp under the finger for the second tap. */
-  .board .qbox b,
-  .board .qbox.focused b {
+  /* Keep the stamp compact & unobtrusive on phone, highlighted when focused. */
+  .board .qbox b {
     left: 1px;
-    top: -21px;
-    padding: 1px 5px;
-    border-radius: 7px;
-    font-size: 11px;
+    top: -16px;
+    padding: 0 4px;
+    line-height: 16px;
+    border-radius: 6px;
+    font-size: 10.5px;
+    opacity: 0.84;
     transform: none;
     touch-action: manipulation;
+  }
+  .board .qbox.focused b {
+    top: -19px;
+    padding: 1px 5px;
+    line-height: 17px;
+    font-size: 11px;
+    opacity: 1;
+    z-index: 4;
   }
   .board .qbox.near-top b,
   .board .qbox.focused.near-top b {
@@ -1661,20 +1691,63 @@ input {
     height: 15px;
   }
 
-  /* Slim page strip on phone with >= 40px touch-friendly pills */
+  /* Slim page strip on phone with touch-friendly pills + page management ops */
   .page-strip {
+    flex-direction: column;
+    align-items: stretch;
     padding: 5px 6px;
-    gap: 6px;
+    gap: 5px;
     background: #f8fafd;
   }
 
-  .page-strip-ops {
+  .page-strip-list {
+    padding-bottom: 0;
+    scrollbar-width: none;
+  }
+
+  .page-strip-list::-webkit-scrollbar {
     display: none;
   }
 
+  .page-strip-ops {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 4px 0 0;
+    border-left: 0;
+    border-top: 1px solid #e6edf7;
+  }
+
+  .page-strip-ops .icon,
+  .page-strip-ops .tool {
+    width: auto;
+    min-width: 36px;
+    min-height: 34px;
+    padding: 0 9px;
+    gap: 4px;
+    border-radius: 8px;
+    border: 1px solid #dce5f2;
+    background: #fff;
+    font-size: 12px;
+    white-space: nowrap;
+  }
+
+  .page-strip-ops .icon .lucide,
+  .page-strip-ops .tool .lucide {
+    width: 14px;
+    height: 14px;
+  }
+
+  .page-strip-ops .tool span,
+  .page-strip-ops .mobile-op-label {
+    display: inline;
+  }
+
   .page-chip {
-    min-height: 40px;
-    padding: 4px 12px;
+    min-height: 38px;
+    padding: 4px 11px;
     font-size: 13px;
     border-radius: 999px;
     gap: 6px;
@@ -1842,33 +1915,54 @@ input {
   }
 
   .blank-heading h1 {
-    font-size: 17px !important;
+    font-size: 15.5px !important;
     white-space: nowrap;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .blank-export {
     display: inline-flex;
+    flex-wrap: nowrap;
     align-items: center;
+    flex-shrink: 0;
     width: auto;
-    gap: 6px;
+    gap: 4px;
   }
 
   .blank-export .primary,
   .blank-export .secondary {
     width: auto;
-    min-width: 44px;
-    height: 44px;
+    min-width: 0;
+    height: 38px;
     justify-content: center;
-    font-size: 13px;
-    padding: 0 11px;
-    border-radius: 10px;
+    font-size: 12px;
+    padding: 0 8px;
+    gap: 3px;
+    border-radius: 9px;
+    white-space: nowrap;
+    flex-shrink: 0;
   }
 
-  .blank-export .secondary span {
+  .blank-export .secondary .lucide {
     display: none;
   }
 
-  .blank-export button[aria-label='整卷图片 ZIP'] {
+  .blank-export .label-full {
+    display: none;
+  }
+
+  .blank-export .label-short {
+    display: inline;
+  }
+
+  .blank-export .lucide {
+    width: 14px;
+    height: 14px;
+  }
+
+  .blank-fit-btn {
     display: none;
   }
 

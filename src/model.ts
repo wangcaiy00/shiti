@@ -193,6 +193,21 @@ export function dateOf(time: number) {
     pad = (s: number) => ('0' + s).slice(-2)
   return d.getFullYear() + '.' + pad(d.getMonth() + 1) + '.' + pad(d.getDate())
 }
+export function dateTimeOf(time: number) {
+  const d = new Date(time),
+    pad = (s: number) => ('0' + s).slice(-2)
+  return (
+    d.getFullYear() +
+    '.' +
+    pad(d.getMonth() + 1) +
+    '.' +
+    pad(d.getDate()) +
+    ' ' +
+    pad(d.getHours()) +
+    ':' +
+    pad(d.getMinutes())
+  )
+}
 
 let db: ReturnType<typeof createStore> | undefined
 let databaseName = 'shiti-v1'

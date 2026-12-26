@@ -247,7 +247,7 @@ function Shortcuts({
     <section className="shortcuts" aria-label="常用功能">
       <h2>常用功能</h2>
       {tasks.map(({ key, icon: Icon, title, desc, run }) => (
-        <button key={key} className={'task-card task-' + key} onClick={run}>
+        <button key={key} className={'task-card task-' + key} title={desc} onClick={run}>
           <span className="task-icon">
             <Icon />
           </span>
@@ -271,6 +271,15 @@ const CHILD_ARCHIVE_TABS: Array<[ArchiveCategory, string]> = [
   ['original', '原始试卷'],
   ['generated', '错题组卷'],
 ]
+
+function cardSubject(raw: string) {
+  const s = (raw || '').trim()
+  if (!s) return '其他'
+  if (s.includes('数') || /math/i.test(s)) return '数学'
+  if (s.includes('英') || /english/i.test(s)) return '英语'
+  if (s.includes('语') || /chinese/i.test(s)) return '语文'
+  return s
+}
 
 export function Home({
   homework,
@@ -374,13 +383,27 @@ export function Home({
     blank: cards.filter((c) => !c.sample && c.category === 'blank').length,
   }
 
-  const shown = all
+  const tabCards = all
     ? cards.filter(
         (c) =>
           Boolean(c.sample) === examples &&
           c.category === category &&
-          (!isChild || c.category !== 'blank') &&
-          (subject === '全部' || normalizeSubject(c.subject, c.subject) === subject) &&
+          (!isChild || c.category !== 'blank'),
+      )
+    : []
+  const extraSubjects = [
+    ...new Set(
+      tabCards
+        .map((c) => cardSubject(c.subject))
+        .filter((s) => s && !subjects.includes(s)),
+    ),
+  ]
+  const filterSubjects = ['全部', ...subjects, ...extraSubjects]
+
+  const shown = all
+    ? tabCards.filter(
+        (c) =>
+          (subject === '全部' || cardSubject(c.subject) === subject) &&
           c.name.toLowerCase().includes(search.toLowerCase().trim()),
       )
     : isChild
@@ -506,7 +529,7 @@ export function Home({
 
           <div className="compact-filter-bar">
             <div className="subject-pills" role="group" aria-label="按学科筛选">
-              {['全部', ...subjects].map((s) => (
+              {filterSubjects.map((s) => (
                 <button
                   key={s}
                   className={subject === s ? 'chosen' : ''}
@@ -676,7 +699,7 @@ export function Home({
       <div className={'cards ' + (all ? 'archive-cards' : 'recent-cards')}>
         {shown.map((c) => {
           const state = cardState(c, isChild)
-          const canBlankQuick = !isChild && !!c.doc && c.category === 'original'
+          const canBlankQuick = !isChild && !!c.doc && !c.sample && c.category === 'original'
           const pickedForMerge = !!(merging && c.doc && mergeIds.includes(c.doc.id))
           const mergeDisabled =
             merging &&
@@ -757,7 +780,7 @@ export function Home({
                       title="由这套原卷生成整套空白卷"
                       onClick={() => blank(c.doc)}
                     >
-                      转空白卷
+                      还原空白卷
                     </button>
                   )}
                   {!isChild && (
@@ -789,7 +812,7 @@ export function Home({
                       查看练习卷
                     </button>
                   )}
-                  {c.doc && c.category === 'original' && (
+                  {c.doc && !c.sample && c.category === 'original' && (
                     <button onClick={() => blank(c.doc)}>
                       <FileScan />
                       还原空白卷

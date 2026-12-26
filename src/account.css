@@ -379,7 +379,31 @@
   flex-wrap: wrap;
 }
 .admin-search {
-  flex: 1 1 200px;
+  flex: 1 1 220px;
+  min-width: 0;
+}
+.admin-search input {
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+}
+.password-form {
+  padding-bottom: 12px;
+}
+.modal-body .backup {
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 8px;
+}
+.modal-body .backup select {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  text-overflow: ellipsis;
+}
+.modal-body .backup button {
+  flex: none;
+  white-space: nowrap;
 }
 .admin-account-list {
   display: grid;
@@ -630,6 +654,14 @@
   overflow-wrap: anywhere;
 }
 @media (max-width: 740px) {
+  .admin-toolbar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .admin-search {
+    flex: 1 0 auto;
+    width: 100%;
+  }
   .form-grid {
     grid-template-columns: 1fr;
   }
@@ -672,9 +704,10 @@
     font-size: 12px;
   }
   .header-role-pill {
-    height: 30px;
-    padding: 0 9px;
-    font-size: 12px;
+    height: 38px;
+    min-height: 38px;
+    padding: 0 10px;
+    font-size: 12.5px;
   }
   .header-role-pill span {
     max-width: 72px;

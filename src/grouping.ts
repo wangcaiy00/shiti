@@ -171,10 +171,18 @@ export function splitExamPages(
     .filter((q) => extMap.has(q.page))
     .map((q) => remapQuestion(q, extMap))
   const now = Date.now()
+  const sortedIndices = [...pick].sort((a, b) => a - b)
+  const pageTag =
+    sortedIndices.length === 1
+      ? `（第${sortedIndices[0] + 1}页·拆出）`
+      : `（第${sortedIndices[0] + 1}-${sortedIndices.at(-1)! + 1}页·拆出）`
+  const metaTitle = extPages.find((p) => p.meta?.paperTitle)?.meta?.paperTitle?.trim()
+  const baseName = exam.name.replace(/（第\d+(?:-\d+)?页·拆出）$|（拆出）$/, '').trim() || exam.name
   const title =
     newTitle?.trim() ||
-    extPages.find((p) => p.meta?.paperTitle)?.meta?.paperTitle ||
-    (exam.name + '（拆出）').slice(0, 45)
+    (metaTitle && metaTitle !== exam.name
+      ? metaTitle.slice(0, 45)
+      : (baseName.slice(0, Math.max(8, 45 - pageTag.length)) + pageTag).slice(0, 45))
   const remaining: Exam = {
     ...exam,
     pages: remPages,

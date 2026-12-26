@@ -174,6 +174,9 @@ function Erase({
         <button className="text" disabled={!masks.length} onClick={() => setMasks([])}>
           全部还原
         </button>
+        <button className="secondary" onClick={close}>
+          取消
+        </button>
         <button className="primary" onClick={() => save(edited)}>
           完成
         </button>
@@ -404,7 +407,7 @@ function Board({
               {points && <svg className="perspective-outline" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
                 <polygon points={points.map(p=>p.join(',')).join(' ')} vectorEffect="non-scaling-stroke" />
               </svg>}
-              <b style={points?{left:points[0][0]+'%',top:points[0][1]+'%'}:undefined} data-mode="pick" data-id={q.id} title="点击选中题目，手机双点查看分析">
+              <b style={points?{left:points[0][0]+'%',top:points[0][1]+'%'}:undefined} data-mode="pick" data-id={q.id} title="点击选中题目，再点查看分析">
                 {numText}
                 {stamp && <em className="qstamp">{stamp}</em>}
               </b>
@@ -811,18 +814,19 @@ export function Review({
         />
         {(!isChild || (isChildHomework && session?.ai?.vision)) && (
           <div className="review-head-actions">
-            {session?.ai?.vision && (
+            {session?.ai?.vision && !isHomework && (
               <button
-                className={isHomework ? 'secondary small' : 'secondary small homework-btn'}
-                aria-label={isHomework ? '重新批改本页' : 'AI 批改本页'}
+                className="secondary small homework-btn"
+                aria-label="AI 批改本页"
                 title="按未批改作业模式，让视觉模型逐题核对算式、图示与答案并标出红绿批改"
                 onClick={() => retry(exam, [page], true, 'homework')}
               >
                 <ClipboardCheck />
-                <span>{isHomework ? '重新批改本页' : 'AI 批改本页'}</span>
+                <span className="label-full">AI 批改本页</span>
+                <span className="label-short">AI批改</span>
               </button>
             )}
-            {!isChild && (
+            {!isChild && !exam.sample && (
               <button
                 className="secondary small"
                 aria-label="还原空白卷"
@@ -830,7 +834,8 @@ export function Review({
                 onClick={blank}
               >
                 <FileScan />
-                <span>还原空白卷</span>
+                <span className="label-full">还原空白卷</span>
+                <span className="label-short">空白卷</span>
               </button>
             )}
           </div>
@@ -983,6 +988,7 @@ export function Review({
                     }}
                   >
                     <ArrowLeft />
+                    <span className="mobile-op-label">前移</span>
                   </button>
                   <button
                     className="icon"
@@ -995,6 +1001,7 @@ export function Review({
                     }}
                   >
                     <ArrowRight />
+                    <span className="mobile-op-label">后移</span>
                   </button>
                   {splitPage && (
                     <button
@@ -1035,7 +1042,7 @@ export function Review({
               已选第{' '}
               {originalNumber(qs.find((q) => q.id === focus)!) ||
                 qs.findIndex((q) => q.id === focus) + 1}{' '}
-              题 · 双点题目查看分析
+              题 · 点击查看分析
               <ArrowRight size={15} />
             </button>
           )}

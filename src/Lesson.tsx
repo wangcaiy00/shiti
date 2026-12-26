@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Play, Pause, ChevronRight, ChevronLeft, RotateCcw, LoaderCircle, Lightbulb } from 'lucide-react'
 import { api, useAccount } from './Account'
 import { ImageLightbox, Popup } from './common'
@@ -139,6 +139,10 @@ function Player({ data, local }: { data: Explanation; local: boolean }) {
     [play, toggle] = useState(false)
   const last = data.steps.length - 1,
     part = data.steps[step]
+  const activeStepRef = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    activeStepRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' })
+  }, [step])
   useEffect(() => {
     if (!play) return
     if (step === last) {
@@ -164,6 +168,7 @@ function Player({ data, local }: { data: Explanation; local: boolean }) {
       <div className="lesson-track">
         {data.steps.map((p, i) => (
           <button
+            ref={step === i ? activeStepRef : undefined}
             className={step === i ? 'current-step' : step > i ? 'past-step' : ''}
             key={i}
             onClick={() => seek(i)}

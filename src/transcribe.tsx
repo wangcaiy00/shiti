@@ -104,30 +104,32 @@ export function Transcribe({
             <img src={imageUrl(entry!)} alt="原题图" />
           )}
         </button>
-        <div className="bar">
+        <div className="bar handwriting-bar">
           <b>题目文字</b>
-          {original !== undefined && (
-            <button
-              className="text"
-              disabled={!!progress}
-              onClick={() => {
-                setText(original)
-                setOriginal(undefined)
-                setFeedback('')
-              }}
-            >
-              还原文字
+          <div className="handwriting-bar-ops">
+            {original !== undefined && (
+              <button
+                className="text"
+                disabled={!!progress}
+                onClick={() => {
+                  setText(original)
+                  setOriginal(undefined)
+                  setFeedback('')
+                }}
+              >
+                还原文字
+              </button>
+            )}
+            {session?.ai?.vision && (
+              <button className="secondary small" onClick={proofread} disabled={!!progress}>
+                模型校对
+              </button>
+            )}
+            <button className="secondary small" onClick={read} disabled={!!progress}>
+              {progress ? <LoaderCircle className="spin" /> : <ScanText />}
+              {progress || '识别手写'}
             </button>
-          )}
-          {session?.ai?.vision && (
-            <button className="secondary small" onClick={proofread} disabled={!!progress}>
-              模型校对
-            </button>
-          )}
-          <button className="secondary small" onClick={read} disabled={!!progress}>
-            {progress ? <LoaderCircle className="spin" /> : <ScanText />}
-            {progress || '识别手写'}
-          </button>
+          </div>
         </div>
         <textarea
           value={text}
